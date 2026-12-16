@@ -1,0 +1,23 @@
+# Build output
+bin/
+obj/
+out/
+publish/
+artifacts/
+*.user
+*.suo
+.vs/
+*.rsuser
+*.cache
+
+# Runtime data the tool writes next to itself (never commit diagnostics)
+AVDSaPM.ini
+data/
+*.jsonl
+*.log
+diag-*/
+snapshot-*/
+
+# Local scratch
+*.tmp
+*.bak
