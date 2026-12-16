@@ -85,6 +85,8 @@ locations, plus an atom dump when run inside a user session.
 | `--agent` | (internal) agent started by the service. |
 | `--takeover <pid>` / `--ui-failures <n>` | (internal) self-relaunch hand-over. |
 | `--simulate-ui-failures <n>` | (test) make the first *n* UI starts fail as if the atom table were full. |
+| `--simulate-ui-errors <n>` | (test) make every window refresh throw until the UI has failed *n* times (exercises the rebuild / relaunch path). |
+| `--show` | Open the main window at start (used when a relaunch reopens a window that was open). |
 | `--screenshots <folder> [--wait s]` | (docs) render every tab, redacted, to PNG. |
 
 ## The window
@@ -96,7 +98,7 @@ locations, plus an atom dump when run inside a user session.
 | **Sessions & RDP** | WTS sessions (client name/IP/build/resolution, logon, idle) with per-session totals; RemoteFX network/graphics and input-delay counters. |
 | **Leaks & Trends** | Processes with sustained growth, system trends with time-to-exhaustion, kernel pool tags (top and fastest-growing). |
 | **Atoms** | Global and user atom table usage with history and the top name patterns (the leaking app's atoms group together). |
-| **FSLogix** | Health checks, per-session registry state, effective configuration (secrets removed), storage reachability, log errors/warnings, log tail. |
+| **FSLogix** | Health checks, per-session registry state, effective configuration (secrets removed), storage reachability, log errors / warnings grouped by message (count, first / last seen, decoded error code, an assessment and hint for well-known messages, pids resolved to process names; select a row for details), the raw error / warning lines, log tail. |
 | **Logons** | Service traces (milestones, flags, evidence file) and a logon timeline rebuilt from event logs for any logon in the last 3 days. |
 | **Events** | All collected events from ~30 logs, filterable. |
 | **AVD & Platform** | OS; hosting platform (Azure VM / Azure Local VM / other) with the evidence and what it implies, Hyper-V physical host; AVD control-plane connectivity; Azure VM metadata (size, image, host pool tags) and scheduled maintenance events, or Azure Arc metadata on Azure Local; AVD agent / boot loader registry, RDS config, limits, AVD-relevant software, relevant services. |

@@ -129,7 +129,18 @@ namespace AVDSaPM.Collectors
                 sb.AppendLine("Configuration:"); foreach (var r in fs.Config) sb.AppendLine($"  {r.Path}\\{r.Name} = {r.Value}");
                 sb.AppendLine("Sessions:");
                 foreach (var x in fs.Sessions) { sb.AppendLine($"  [{x.Kind}] {x.Sid} {x.User}"); foreach (var v in x.Values) sb.AppendLine($"      {v.Path.Substring(v.Path.LastIndexOf('\\') + 1)}\\{v.Name} = {v.Value}"); }
-                sb.AppendLine("Recent log problems:"); foreach (var l in fs.RecentProblems.Skip(Math.Max(0, fs.RecentProblems.Count - 80))) sb.AppendLine("  " + l);
+                sb.AppendLine("Log errors / warnings by message (most significant first):");
+                if (fs.LogGroups.Count == 0) sb.AppendLine("  none");
+                foreach (var g in fs.LogGroups.OrderByDescending(g => g.Rank).ThenByDescending(g => g.Last ?? DateTime.MinValue).Take(40))
+                {
+                    sb.AppendLine($"  [{(g.Assessment == FslAssessment.Unknown ? "-" : g.Assessment.ToString().ToLowerInvariant())}] {g.Area} {g.Level} x{g.Count} ({g.CountSinceStart} since start)" +
+                        (g.First.HasValue ? $" {g.First:MM-dd HH:mm}..{g.Last:MM-dd HH:mm}" : "") + (g.Code.Length > 0 ? $" code {g.Code}" + (g.CodeText.Length > 0 ? " (" + g.CodeText + ")" : "") : ""));
+                    sb.AppendLine("      " + g.Pattern);
+                    if (g.Hint.Length > 0) sb.AppendLine("      -> " + g.Hint);
+                    var pids = g.Pids.GroupBy(p => p.pid).Reverse().Take(10).Select(p => $"{p.Key}={UI.MainForm.PidName(p.Key, p.Last().at)}").ToList();
+                    if (pids.Count > 0) sb.AppendLine("      pids: " + string.Join(", ", pids));
+                }
+                sb.AppendLine("Recent log problems (raw):"); foreach (var l in fs.RecentProblems.Skip(Math.Max(0, fs.RecentProblems.Count - 80))) sb.AppendLine("  " + l);
                 sb.AppendLine("Log tail:"); foreach (var l in fs.Tail.Skip(Math.Max(0, fs.Tail.Count - 200))) sb.AppendLine("  " + l);
             }
             var pr = st.StorageProbes;

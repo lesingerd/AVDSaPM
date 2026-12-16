@@ -196,15 +196,32 @@ until reboot, but most fresh process launches succeed. The tool therefore:
    `Win32Exception`/`OutOfMemoryException`/"Not enough storage"/"Invalid window class"), the UI
    thread ends, the failure is recorded (`ui-failure` event with current atom counts), and the
    engine carries on *headless*.
-3. **Retries the UI with back-off** (15 s → 30 s → 60 s … capped at 5 min, forever). After 3
-   in-process failures the WinForms state in this process is considered poisoned, so the agent
+3. **Retries the UI with back-off** (15 s → 30 s → 60 s … capped at 5 min, forever). After every
+   3rd failure the WinForms state in this process is considered poisoned, so the agent
    **relaunches itself as a fresh process** (the new instance takes over the single-instance mutex
-   and data streams; the old instance exits only after the new one reports healthy).
-4. **Service supervision.** The service relaunches a missing/crashed agent with exponential
+   and data streams; the old instance exits only after the new one reports healthy). If the main
+   window was open it is reopened after a rebuild or relaunch (`--show`). A UI that ran for 30
+   minutes before failing starts the count again.
+4. **Treats errors in a running UI the same way.** A session that recovered from a full atom table
+   stays unstable: windows that exist keep failing in odd places (null references, "Error creating
+   window handle", "Not enough memory resources"), and opening the window sometimes fails and then
+   works on the next try. So:
+   * every refresh, button, menu item and selection handler runs inside `Ui.Guard`, which logs and
+     counts the error instead of letting it reach WinForms;
+   * WinForms' modal "unhandled exception" dialog is never used — it would block the UI thread
+     until someone clicks it. The thread's exception handler only counts;
+   * 10 UI errors within a minute, or a main window that cannot be created, **rebuild the UI**: the
+     exit is *posted* to the message loop (exiting inside an error handler drops the handler while
+     WinForms is still dispatching queued callbacks, and the next error would get the default
+     dialog), then the normal retry / relaunch path above runs;
+   * the tray context cleans up after a failed start, and each "show window" request is delivered
+     to every listener separately, so a listener left behind by a dead UI thread cannot block the
+     live one.
+5. **Service supervision.** The service relaunches a missing/crashed agent with exponential
    back-off (30 s → 10 min cap, never gives up while the session exists) and launches it in
    `--headless` mode after repeated UI failures, so atom/session data keeps flowing even when no
    window can be created.
-5. **Captures the culprit.** When either atom table passes 80 % the agent writes a full dump of
+6. **Captures the culprit.** When either atom table passes 80 % the agent writes a full dump of
    atom names grouped by pattern (once per 15 min while high), so the leaking application can be
    identified from the data even if the session later becomes unusable.
 

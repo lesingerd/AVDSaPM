@@ -32,13 +32,17 @@ you *where* the logon stopped:
   Connectivity events (reconnects) — Azure Files throttling shows as latency + credit stalls.
 * Defender exclusions for `.vhd(x)` (check needs the service / admin).
 
-**Reading FSLogix log warnings** (FSLogix → Log errors / warnings shows FSLogix's own log lines;
-`(before start)` = already in the log when AVDSaPM started):
+**Reading FSLogix log warnings** (FSLogix → Log errors / warnings shows FSLogix's own log lines,
+grouped by message: repeats collapse into one row with a count, sorted critical → notable → unknown
+→ benign; *Since start* counts only lines written while AVDSaPM was running, the rest were
+already in the log. Select a row for the hint, decoded error code, pids and latest lines. Raw lines
+are under *Raw errors / warnings*. Recognised critical / notable messages seen in the last hour
+raise an alert):
 
 * `UsermodeModule … Failed to OpenProcess and get the process name with pid: N (Access is
   denied.)` - frxsvc could not open a protected or already-exited process while evaluating its
-  rules. Usually harmless noise; match the pid against the `process` stream if it repeats at a
-  fixed interval.
+  rules. Usually harmless noise (shown as *benign*). The detail pane names the process for each pid
+  when AVDSaPM saw it running; if one process repeats at a fixed interval, that is the one to check.
 * `AdsComputerGroup … Failed to get computer's group SIDs (The specified domain either does not
   exist or could not be contacted / Invalid syntax)` - FSLogix could not reach a domain controller
   to read the computer's group memberships. Harmless if it only appears at boot before the network
@@ -68,7 +72,9 @@ Atom table notes:
 * The tool itself creates no atoms while monitoring. If a table is exhausted the agent keeps
   collecting headless and retries its UI with back-off; after three failed UI starts it relaunches
   itself as a fresh process, and the service keeps relaunching it (headless if needed). The
-  `ui-failure` stream records atom counts at each failure.
+  `ui-failure` stream records atom counts at each failure. Errors inside a running window (the
+"dodgy" phase after the atom table recovered) never show a dialog: they are logged (`log` stream,
+source `ui`) and a burst of them rebuilds the window the same way.
 * Once exhausted, the session's atom table is not reliably cleaned up until the session (often the
   VM) restarts. Record the culprit from the dump, then reboot.
 

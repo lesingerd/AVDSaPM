@@ -139,6 +139,7 @@ namespace AVDSaPM.Collectors
                 CpuPct = g.Sum(p => p.CpuPct), PrivateMB = g.Sum(p => p.PrivateMB), WorkingSetMB = g.Sum(p => p.WorkingSetMB),
             }).OrderBy(s => s.SessionId).ToList();
             e.State.Processes = snap;
+            ProcessNameCache.Update(snap.All);
             LeakAnalyzer.Observe(e, snap);
 
             // Per-process GDI/USER quota (default 10 000 each) - a process at the quota breaks its UI.

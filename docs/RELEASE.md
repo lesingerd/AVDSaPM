@@ -33,16 +33,15 @@ appears. The build also passes only repository-relative paths to the tools.
 
 ## Publish a release (GitHub)
 
-`.github/workflows/build.yml` runs `build.ps1` on `windows-latest` for every pull request and push
-to `main` (the package is attached to the run as an artifact). Pushing a tag publishes a release:
+There is no CI: releases are built and verified locally, then uploaded. Tag the commit first so
+the build takes its version from the tag (the tag version wins over the csproj version):
 
 ```powershell
 git tag v1.2.0
+.\build.ps1                      # build, path check, smoke test, package
 git push origin v1.2.0
+gh release create v1.2.0 dist\AVDSaPM-1.2.0.zip dist\SHA256SUMS.txt --generate-notes
 ```
-
-The `release` job creates GitHub release `v1.2.0` with `AVDSaPM-1.2.0.zip` and `SHA256SUMS.txt`
-and generated release notes. The tag version wins over the csproj version.
 
 ## Deploy
 

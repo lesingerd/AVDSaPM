@@ -32,7 +32,7 @@ Every record starts with the same envelope:
 | `tcp` | owner | 30 s | totals by state, ephemeral ports in use / capacity, top owning processes |
 | `services` | owner | on change | relevant services/drivers: name, state, start type, pid, exit code |
 | `fslogix` | owner | on change / 60 min | `kind` config (effective registry, checks) or sessions (per-SID registry state) |
-| `fslogix-log` | owner | as written | FSLogix log lines containing ERROR or WARN |
+| `fslogix-log` | owner | as written | FSLogix log lines containing ERROR or WARN: `area`, `file`, `line`, plus `level`, `code`, `pattern` (message with numbers / paths / SIDs replaced, the grouping key) and `assessment` (Unknown / Benign / Notable / Critical) |
 | `storage-probe` | owner | 60 s | per target: `kind` storage (FSLogix / data share) or avd (AVD control plane, Entra ID), DNS ms, TCP connect ms, path check ms / result |
 | `avd` | owner | 10 min | OS build, AVD agent / boot loader / monitoring registry, RDS config, limits, software |
 | `platform` | owner | on change | `kind` detected: platform (AzureVm / AzureLocal / HyperVOnPrem / OtherVirtual / Physical), confidence, hypervisor, firmware, physicalHost, IMDS / WireServer / HIMDS reachability, guest / Arc agent states, Arc config, evidence, notes; `kind` host-change: from / to (live migration) |
@@ -47,7 +47,7 @@ Every record starts with the same envelope:
 | `wts` | service | events | raw SCM session-change notifications (logon, logoff, connect, lock …) |
 | `markers` | agent | user action | Mark issue: kind + note |
 | `snapshot` | all | user / black screen | pointer to the snapshot text file |
-| `ui-failure` | agent | events | UI could not be created; atom counts at that moment |
+| `ui-failure` | agent | events | UI could not be created, failed, or was rebuilt after a burst of errors: `failures`, `error`, atom counts at that moment |
 | `health` | all | 30 s | AVDSaPM's own memory/handles/GDI, store state, collector statistics |
 | `log` | all | as written | internal log (info/warn/error) |
 
