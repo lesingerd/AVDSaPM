@@ -36,26 +36,52 @@ namespace AVDSaPM.Collectors
 
         public override void Collect(Engine e)
         {
-            var targets = FslogixCollector.Targets(e);
+            var targets = FslogixCollector.Targets(e).GroupBy(x => x.Source + "|" + x.Raw).Select(g => g.First()).Take(16).ToList();
+            if (e.Config.GetBool("AvdProbes")) targets.AddRange(AvdTargets().Take(8));
             var snap = new StorageProbeSnapshot { Time = DateTime.Now };
-            foreach (var t in targets.GroupBy(x => x.Source + "|" + x.Raw).Select(g => g.First()).Take(16))
+            foreach (var t in targets)
                 snap.Results.Add(Probe(t));
             e.State.StorageProbes = snap;
 
+            bool onPrem = e.State.Platform?.NotAzure == true;
             foreach (var r in snap.Results)
             {
                 string key = "probe:" + r.Target.Source + ":" + r.Target.Host;
                 bool isShare = r.Target.Source == "AVDSaPM share";
-                e.Alerts.Check(key, !r.Ok, isShare ? AlertSeverity.Warning : AlertSeverity.Critical, isShare ? "Data share" : "FSLogix storage",
-                    () => $"{r.Target.Source} {r.Target.Host}: {r.Error}");
+                if (r.Target.IsAvd)
+                    e.Alerts.Check(key, !r.Ok, AlertSeverity.Warning, "AVD connectivity",
+                        () => $"{r.Target.Source} {r.Target.Host}: {r.Error}" + (onPrem ? " (on-premises network path: check proxy / firewall / DNS)" : ""));
+                else
+                    e.Alerts.Check(key, !r.Ok, isShare ? AlertSeverity.Warning : AlertSeverity.Critical, isShare ? "Data share" : "FSLogix storage",
+                        () => $"{r.Target.Source} {r.Target.Host}: {r.Error}");
             }
-            var worst = snap.Results.Where(r => r.Ok).Select(r => r.ConnectMs).DefaultIfEmpty(double.NaN).Max();
+            var worst = snap.Results.Where(r => r.Ok && !r.Target.IsAvd).Select(r => r.ConnectMs).DefaultIfEmpty(double.NaN).Max();
             e.History.Add("storageConnectMs", DateTime.UtcNow, worst);
 
             if (snap.Results.Count > 0 && (e.OwnsSystemData || e.Role != Role.Agent))
                 e.Store.Write("storage-probe", new Rec { { "results", snap.Results.Select(r => new Rec {
-                    { "source", r.Target.Source }, { "host", r.Target.Host }, { "port", r.Target.Port }, { "ok", r.Ok }, { "dnsMs", r.DnsMs },
+                    { "source", r.Target.Source }, { "kind", r.Target.Kind }, { "host", r.Target.Host }, { "port", r.Target.Port }, { "ok", r.Ok }, { "dnsMs", r.DnsMs },
                     { "connectMs", r.ConnectMs }, { "dirMs", r.DirMs }, { "dirOk", r.DirOk }, { "error", r.Error } }).ToList() } });
+        }
+
+        /// <summary>
+        /// AVD control-plane endpoints exactly as the AVD agent uses them (URIs stored under
+        /// HKLM\SOFTWARE\Microsoft\RDInfraAgent, e.g. broker / diagnostics), plus Entra ID sign-in.
+        /// Nothing is probed when the AVD agent is not installed.
+        /// </summary>
+        public static List<StorageTarget> AvdTargets()
+        {
+            var list = new List<StorageTarget>();
+            foreach (var r in Reg.Dump(@"SOFTWARE\Microsoft\RDInfraAgent", 0))
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(r.Value ?? "", @"^\s*https?://([A-Za-z0-9.\-]+)(?::(\d+))?", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (!m.Success) continue;
+                int port = m.Groups[2].Success ? int.Parse(m.Groups[2].Value) : (r.Value.TrimStart().StartsWith("http:", StringComparison.OrdinalIgnoreCase) ? 80 : 443);
+                list.Add(new StorageTarget { Source = "AVD " + r.Name, Raw = m.Value.Trim(), Host = m.Groups[1].Value, Port = port, Kind = "avd" });
+            }
+            if (list.Count > 0 || Reg.Get(@"SOFTWARE\Microsoft\RDInfraAgent", "IsRegistered") != null)
+                list.Add(new StorageTarget { Source = "Entra ID sign-in", Raw = "login.microsoftonline.com", Host = "login.microsoftonline.com", Port = 443, Kind = "avd" });
+            return list.GroupBy(t => t.Host.ToLowerInvariant() + ":" + t.Port).Select(g => g.First()).ToList();
         }
 
         public static ProbeResult Probe(StorageTarget t)

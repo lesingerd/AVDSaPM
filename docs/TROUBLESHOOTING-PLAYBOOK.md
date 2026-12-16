@@ -32,6 +32,24 @@ you *where* the logon stopped:
   Connectivity events (reconnects) — Azure Files throttling shows as latency + credit stalls.
 * Defender exclusions for `.vhd(x)` (check needs the service / admin).
 
+**Reading FSLogix log warnings** (FSLogix → Log errors / warnings shows FSLogix's own log lines,
+grouped by message: repeats collapse into one row with a count, sorted critical → notable → unknown
+→ benign; *Since start* counts only lines written while AVDSaPM was running, the rest were
+already in the log. Select a row for the hint, decoded error code, pids and latest lines. Raw lines
+are under *Raw errors / warnings*. Recognised critical / notable messages seen in the last hour
+raise an alert):
+
+* `UsermodeModule … Failed to OpenProcess and get the process name with pid: N (Access is
+  denied.)` - frxsvc could not open a protected or already-exited process while evaluating its
+  rules. Usually harmless noise (shown as *benign*). The detail pane names the process for each pid
+  when AVDSaPM saw it running; if one process repeats at a fixed interval, that is the one to check.
+* `AdsComputerGroup … Failed to get computer's group SIDs (The specified domain either does not
+  exist or could not be contacted / Invalid syntax)` - FSLogix could not reach a domain controller
+  to read the computer's group memberships. Harmless if it only appears at boot before the network
+  is up; **significant if it appears near a logon**, because group-based include / exclude rules
+  can then evaluate wrongly (no profile container, temporary profile, slow or black logon). Check
+  DC reachability and DNS at that minute - common on on-premises / Azure Local hosts.
+
 ## 2. Performance degrades over hours/days until the VM is unresponsive
 
 Leave the tray agent (or service) running. The **Leaks & Trends** tab and the `trends` stream
@@ -54,7 +72,9 @@ Atom table notes:
 * The tool itself creates no atoms while monitoring. If a table is exhausted the agent keeps
   collecting headless and retries its UI with back-off; after three failed UI starts it relaunches
   itself as a fresh process, and the service keeps relaunching it (headless if needed). The
-  `ui-failure` stream records atom counts at each failure.
+  `ui-failure` stream records atom counts at each failure. Errors inside a running window (the
+"dodgy" phase after the atom table recovered) never show a dialog: they are logged (`log` stream,
+source `ui`) and a burst of them rebuilds the window the same way.
 * Once exhausted, the session's atom table is not reliably cleaned up until the session (often the
   VM) restarts. Record the culprit from the dump, then reboot.
 
@@ -62,7 +82,21 @@ Atom table notes:
 
 | Symptom | Data |
 |---|---|
-| VM "froze" for seconds | Azure scheduled events (`Freeze`), Kernel-Power / disk 129/153 events, disk latency spikes |
+| VM "froze" for seconds | Azure: scheduled events (`Freeze`). Azure Local: *VM moved to another physical host* alert (live migration). Both: Kernel-Power / disk 129/153 events, disk latency spikes |
 | Slow typing / laggy screen | User input delay (per session and per process), RDP RTT, frames skipped (client/network/server resources) |
 | Disconnects | LSM 24/25, RCM events, RdpCoreCDV errors, client build |
-| AVD agent unhealthy | AVD & Azure tab: RDInfraAgent registry (IsRegistered, health check report), RDAgentBootLoader service state, WVD-Agent events |
+| AVD agent unhealthy | AVD & Platform tab: RDInfraAgent registry (IsRegistered, health check report), RDAgentBootLoader service state, WVD-Agent events, AVD connectivity probes |
+
+## 4. Azure Local (on-premises) session hosts
+
+AVDSaPM detects Azure Local automatically (`AVDSaPM.exe --platform`, AVD & Platform tab). Differences
+that matter when troubleshooting:
+
+| Topic | Azure VM | Azure Local VM |
+|---|---|---|
+| Host maintenance | Scheduled Events (Freeze / Reboot / Redeploy) | Live migration / cluster-aware updating: watch the *physical host* change alert and the node name in snapshots |
+| Noisy neighbours / node problems | Azure host is opaque | Compare incidents across VMs on the **same physical node** (`platform` stream `physicalHost`) |
+| Connectivity to AVD control plane, Entra ID, Azure Files | Azure backbone | On-premises egress: proxy, firewall, DNS, SSL inspection - see AVD connectivity probes and their DNS / connect times |
+| FSLogix storage | Usually Azure Files / ANF | Often an on-premises SMB / SOFS share on the same cluster: storage latency and node load are linked |
+| Domain controller reachability at boot / logon | Azure-hosted DCs typical | On-premises DCs over the cluster network: FSLogix `AdsComputerGroup` warnings, GP slow-link |
+| Azure metadata | IMDS | Arc HIMDS (`himds` service must be running) |

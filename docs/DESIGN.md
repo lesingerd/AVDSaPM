@@ -90,10 +90,26 @@ from session 0, so atom counting runs in the agent inside each user session.
 | Services relevant to AVD / FSLogix / logon (state, PID, start type) | `EnumServicesStatusEx` | 60 s |
 | FSLogix: version, configuration (secrets redacted), per-session state, profile log errors, VHD location reachability & TCP 445 latency | Registry `HKLM\SOFTWARE\FSLogix`, policies, `%ProgramData%\FSLogix\Logs`, TCP connect | 60 s |
 | AVD agent / boot loader / SxS stack / Geneva: versions, registration state (tokens never read) | Registry `HKLM\SOFTWARE\Microsoft\RDInfraAgent`, `RDAgentBootLoader`, `RDMonitoringAgent`, uninstall keys | 10 min |
-| Azure VM: size, region, vmId, image, zone; **scheduled maintenance events (freeze/reboot/redeploy)** | Instance Metadata Service `169.254.169.254` (link-local, no internet, no credentials) | 10 min / 60 s |
+| **Hosting platform**: Azure VM vs **Azure Local** VM vs other hypervisor / physical, with evidence; Hyper-V physical host (live-migration detection) | SMBIOS (`GetSystemFirmwareTable`, Azure asset tag), Hyper-V KVP registry, `WindowsAzureGuestAgent` / `mocguestagent` / `himds` services, Arc `agentconfig.json`, TCP connect to IMDS / WireServer / HIMDS | 2 min |
+| Azure VM: size, region, vmId, image, zone; **scheduled maintenance events (freeze/reboot/redeploy)** — skipped as *not applicable* when the platform is not Azure | Instance Metadata Service `169.254.169.254` (link-local, no internet, no credentials) | 10 min / 60 s |
+| Azure Local: Arc machine metadata (resource id, location, tags) | Arc Hybrid Instance Metadata Service `localhost:40342` (Connected Machine agent, no token needed) | 60 min |
+| AVD control-plane reachability: DNS + TCP connect to the broker / diagnostics URIs the AVD agent stores in its registry, and Entra ID sign-in | `Dns`, `TcpClient` with 5 s timeouts | 60 s |
 | Event logs: TerminalServices LSM/RCM, User Profile Service, Winlogon, GroupPolicy, Shell-Core, AppReadiness, FSLogix, Resource-Exhaustion-Detector, disk/storvsc/NTFS, Application Error/Hang, Kernel-Power | `EventLogReader` with incremental bookmarks | 30 s |
 | Configuration limits relevant to leaks | Desktop heap `SharedSection`, `GDIProcessHandleQuota`, `USERProcessHandleQuota`, ephemeral port range, page file | snapshot |
 | Self-health: own memory, handles, collector timings/errors/timeouts, sink health | in-process | 60 s |
+
+### 4.1 Azure vs Azure Local
+
+AVD host pools can live on Azure or on **Azure Local** (on-premises Hyper-V clusters managed
+through Azure Arc). On Azure Local the Azure-only link-local services (IMDS, Scheduled Events,
+WireServer) do not exist and the hypervisor is local, so "IMDS unreachable" is not a fault, VM
+pauses come from live migration / cluster-aware updating instead of Scheduled Events, and AVD
+control-plane and Azure Files traffic crosses the on-premises network. The `platform` collector
+runs first, classifies the host from local evidence only (asset tag, KVP, guest / Arc agents,
+link-local reachability, multi-session edition) and every other component reads that result:
+the Azure collector skips IMDS and uses Arc HIMDS instead, the UI and snapshots show the platform
+and the physical node, alerts cover the Arc / guest agents and host changes, and AVD connectivity
+probes report the on-premises path. `Platform=` in the ini overrides detection.
 
 ## 5. Analysis
 
@@ -180,15 +196,32 @@ until reboot, but most fresh process launches succeed. The tool therefore:
    `Win32Exception`/`OutOfMemoryException`/"Not enough storage"/"Invalid window class"), the UI
    thread ends, the failure is recorded (`ui-failure` event with current atom counts), and the
    engine carries on *headless*.
-3. **Retries the UI with back-off** (15 s → 30 s → 60 s … capped at 5 min, forever). After 3
-   in-process failures the WinForms state in this process is considered poisoned, so the agent
+3. **Retries the UI with back-off** (15 s → 30 s → 60 s … capped at 5 min, forever). After every
+   3rd failure the WinForms state in this process is considered poisoned, so the agent
    **relaunches itself as a fresh process** (the new instance takes over the single-instance mutex
-   and data streams; the old instance exits only after the new one reports healthy).
-4. **Service supervision.** The service relaunches a missing/crashed agent with exponential
+   and data streams; the old instance exits only after the new one reports healthy). If the main
+   window was open it is reopened after a rebuild or relaunch (`--show`). A UI that ran for 30
+   minutes before failing starts the count again.
+4. **Treats errors in a running UI the same way.** A session that recovered from a full atom table
+   stays unstable: windows that exist keep failing in odd places (null references, "Error creating
+   window handle", "Not enough memory resources"), and opening the window sometimes fails and then
+   works on the next try. So:
+   * every refresh, button, menu item and selection handler runs inside `Ui.Guard`, which logs and
+     counts the error instead of letting it reach WinForms;
+   * WinForms' modal "unhandled exception" dialog is never used — it would block the UI thread
+     until someone clicks it. The thread's exception handler only counts;
+   * 10 UI errors within a minute, or a main window that cannot be created, **rebuild the UI**: the
+     exit is *posted* to the message loop (exiting inside an error handler drops the handler while
+     WinForms is still dispatching queued callbacks, and the next error would get the default
+     dialog), then the normal retry / relaunch path above runs;
+   * the tray context cleans up after a failed start, and each "show window" request is delivered
+     to every listener separately, so a listener left behind by a dead UI thread cannot block the
+     live one.
+5. **Service supervision.** The service relaunches a missing/crashed agent with exponential
    back-off (30 s → 10 min cap, never gives up while the session exists) and launches it in
    `--headless` mode after repeated UI failures, so atom/session data keeps flowing even when no
    window can be created.
-5. **Captures the culprit.** When either atom table passes 80 % the agent writes a full dump of
+6. **Captures the culprit.** When either atom table passes 80 % the agent writes a full dump of
    atom names grouped by pattern (once per 15 min while high), so the leaking application can be
    identified from the data even if the session later becomes unusable.
 

@@ -26,6 +26,7 @@ namespace AVDSaPM.Core
         public volatile StorageProbeSnapshot StorageProbes;
         public volatile AvdSnapshot Avd;
         public volatile AzureSnapshot Azure;
+        public volatile PlatformInfo Platform;
         public volatile PoolSnapshot Pools;
         public volatile LeakSnapshot Leaks;
         public readonly EventBuffer Events = new EventBuffer(1500);
@@ -120,6 +121,7 @@ namespace AVDSaPM.Core
             Log.Info("engine", $"AVDSaPM {Version} starting as {Role} (session {SessionId}, admin={IsAdmin}, system={IsSystem})");
 
             Scheduler = new Scheduler(this);
+            Scheduler.Add(new PlatformCollector());
             Scheduler.Add(new SystemCollector());
             Scheduler.Add(new ProcessCollector());
             Scheduler.Add(new SessionCollector());

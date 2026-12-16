@@ -36,6 +36,8 @@ namespace AVDSaPM.Collectors
             sb.AppendLine($"Host: {Environment.MachineName}   Reason: {reason}   Session filter: {(sessionId?.ToString() ?? "all")}");
             sb.AppendLine($"AVDSaPM {e.Version} role={e.Role} pid={System.Diagnostics.Process.GetCurrentProcess().Id} session={e.SessionId} admin={e.IsAdmin} uptime={(DateTime.UtcNow - e.StartedUtc).TotalMinutes:0} min");
             sb.AppendLine($"OS: {st.Avd?.OsCaption} {st.Avd?.OsBuild}   CLR {Environment.Version}");
+            var pl = st.Platform;
+            if (pl != null) sb.AppendLine($"Platform: {pl.Label} ({pl.Confidence})" + (pl.PhysicalHost.Length > 0 ? $"   Physical host: {pl.PhysicalHost}" : "") + (pl.HyperVVmName.Length > 0 ? $"   Hyper-V VM: {pl.HyperVVmName}" : ""));
 
             if (trace != null)
             {
@@ -127,11 +129,22 @@ namespace AVDSaPM.Collectors
                 sb.AppendLine("Configuration:"); foreach (var r in fs.Config) sb.AppendLine($"  {r.Path}\\{r.Name} = {r.Value}");
                 sb.AppendLine("Sessions:");
                 foreach (var x in fs.Sessions) { sb.AppendLine($"  [{x.Kind}] {x.Sid} {x.User}"); foreach (var v in x.Values) sb.AppendLine($"      {v.Path.Substring(v.Path.LastIndexOf('\\') + 1)}\\{v.Name} = {v.Value}"); }
-                sb.AppendLine("Recent log problems:"); foreach (var l in fs.RecentProblems.Skip(Math.Max(0, fs.RecentProblems.Count - 80))) sb.AppendLine("  " + l);
+                sb.AppendLine("Log errors / warnings by message (most significant first):");
+                if (fs.LogGroups.Count == 0) sb.AppendLine("  none");
+                foreach (var g in fs.LogGroups.OrderByDescending(g => g.Rank).ThenByDescending(g => g.Last ?? DateTime.MinValue).Take(40))
+                {
+                    sb.AppendLine($"  [{(g.Assessment == FslAssessment.Unknown ? "-" : g.Assessment.ToString().ToLowerInvariant())}] {g.Area} {g.Level} x{g.Count} ({g.CountSinceStart} since start)" +
+                        (g.First.HasValue ? $" {g.First:MM-dd HH:mm}..{g.Last:MM-dd HH:mm}" : "") + (g.Code.Length > 0 ? $" code {g.Code}" + (g.CodeText.Length > 0 ? " (" + g.CodeText + ")" : "") : ""));
+                    sb.AppendLine("      " + g.Pattern);
+                    if (g.Hint.Length > 0) sb.AppendLine("      -> " + g.Hint);
+                    var pids = g.Pids.GroupBy(p => p.pid).Reverse().Take(10).Select(p => $"{p.Key}={UI.MainForm.PidName(p.Key, p.Last().at)}").ToList();
+                    if (pids.Count > 0) sb.AppendLine("      pids: " + string.Join(", ", pids));
+                }
+                sb.AppendLine("Recent log problems (raw):"); foreach (var l in fs.RecentProblems.Skip(Math.Max(0, fs.RecentProblems.Count - 80))) sb.AppendLine("  " + l);
                 sb.AppendLine("Log tail:"); foreach (var l in fs.Tail.Skip(Math.Max(0, fs.Tail.Count - 200))) sb.AppendLine("  " + l);
             }
             var pr = st.StorageProbes;
-            if (pr != null) { sb.AppendLine("Storage probes:"); foreach (var r in pr.Results) sb.AppendLine($"  {r.Target.Source} {r.Target.Host}:{r.Target.Port} -> {r.Summary}"); }
+            if (pr != null) { sb.AppendLine("Storage probes:"); foreach (var r in pr.Results.Where(x => !x.Target.IsAvd)) sb.AppendLine($"  {r.Target.Source} {r.Target.Host}:{r.Target.Port} -> {r.Summary}"); }
 
             h("SERVICES (relevant)");
             if (st.Services != null) foreach (var x in st.Services.Relevant.OrderBy(x => x.Name)) sb.AppendLine($"  {x.Name,-34} {x.State,-12} {x.StartType,-15} pid {x.Pid}  {x.Display}");
@@ -143,7 +156,21 @@ namespace AVDSaPM.Collectors
                 foreach (var r in st.Avd.Agent.Concat(st.Avd.Rds).Concat(st.Avd.Limits)) sb.AppendLine($"  {r.Path}\\{r.Name} = {r.Value}");
                 sb.AppendLine("Software:"); foreach (var x in st.Avd.Software) sb.AppendLine($"  {x.Name} {x.Version} ({x.Publisher}) {x.InstallDate}");
             }
-            h("AZURE (IMDS)");
+            h("PLATFORM");
+            if (pl != null)
+            {
+                sb.AppendLine($"{pl.Label}  confidence={pl.Confidence}  hypervisor={pl.Hypervisor}  firmware={pl.Manufacturer} / {pl.Product} / {pl.BiosVersion}");
+                foreach (var x in pl.Evidence) sb.AppendLine("  evidence: " + x);
+                foreach (var kv in pl.Arc) sb.AppendLine($"  arc {kv.Key}: {kv.Value}");
+                foreach (var x in pl.Notes) sb.AppendLine("  note: " + x);
+            }
+            var avdProbes = st.StorageProbes?.Results.Where(r => r.Target.IsAvd).ToList();
+            if (avdProbes != null && avdProbes.Count > 0)
+            {
+                sb.AppendLine("AVD connectivity:");
+                foreach (var r in avdProbes) sb.AppendLine($"  {r.Target.Source} {r.Target.Host}:{r.Target.Port} -> {r.Summary}");
+            }
+            h("AZURE METADATA (" + (st.Azure?.Source.Length > 0 ? st.Azure.Source : "IMDS") + ")");
             if (st.Azure != null)
             {
                 if (!st.Azure.IsAzure) sb.AppendLine(st.Azure.Error);

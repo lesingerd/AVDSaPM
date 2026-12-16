@@ -1,0 +1,17 @@
+<Project>
+  <!--
+    Applies to every project in the repository.
+    Builds are deterministic and every path the compiler records (PDB / embedded debug info,
+    CallerFilePath, the PDB path in the PE debug directory) is rewritten relative to the repository
+    root as /_/..., so no path from the build machine ends up in a binary.
+  -->
+  <PropertyGroup>
+    <RepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)'))</RepoRoot>
+    <Deterministic>true</Deterministic>
+    <!-- Map source roots to /_/ - this also rewrites the SourceLink map the SDK embeds in the PDB,
+         which otherwise keys the GitHub URL by the local repository path. -->
+    <DeterministicSourcePaths>true</DeterministicSourcePaths>
+    <!-- Belt and braces for builds outside a git checkout (no SourceRoot from git). -->
+    <PathMap>$(RepoRoot)=/_/</PathMap>
+  </PropertyGroup>
+</Project>

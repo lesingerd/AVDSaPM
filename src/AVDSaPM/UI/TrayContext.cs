@@ -77,46 +77,76 @@ namespace AVDSaPM.UI
         private DateTime _lastBalloon = DateTime.MinValue;
         private readonly Action _showHandler;
 
+        /// <summary>
+        /// Creates the tray icon. The window is not created here: under atom / desktop-heap
+        /// exhaustion that is what fails, and a constructor that throws half-way would leave
+        /// handlers subscribed to a dead thread. A failed constructor cleans up after itself.
+        /// </summary>
         public TrayContext(Engine e, bool showWindow)
         {
             _e = e;
             _sync = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
-            var menu = new ContextMenuStrip();
-            menu.Items.Add("Open monitor", null, (s, a) => ShowForm());
-            menu.Items.Add("Mark issue now…", null, (s, a) => { ShowForm(); _form.MarkIssue(); });
-            menu.Items.Add("Capture snapshot", null, (s, a) => { ShowForm(); _form.Snapshot("tray"); });
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("Exit monitor", null, (s, a) => ExitRequested());
-            _icon = new NotifyIcon { Icon = IconFactory.ForState(3), Text = "AVDSaPM - starting", ContextMenuStrip = menu, Visible = true };
-            _icon.DoubleClick += (s, a) => ShowForm();
-            _icon.BalloonTipClicked += (s, a) => ShowForm();
-            _timer.Tick += (s, a) => Tick();
-            _timer.Start();
-            _e.Alerts.Raised += OnAlert;
-            _showHandler = () => _sync.Post(_ => ShowForm(), null);
-            Program.ShowRequested += _showHandler;
-            AgentStatus.UiState = "running";
-            if (showWindow) ShowForm();
-        }
-
-        public void ShowForm()
-        {
-            if (_form == null || _form.IsDisposed)
+            try
             {
-                _form = new MainForm(_e);
-                _form.ClosedToTray += () =>
-                {
-                    if (_toldAboutTray) return;
-                    _toldAboutTray = true;
-                    _icon.ShowBalloonTip(4000, "AVDSaPM is still monitoring", "Closed to the notification area. Right-click the icon to exit.", ToolTipIcon.Info);
-                };
+                var menu = new ContextMenuStrip();
+                menu.Items.Add("Open monitor", null, Ui.G("tray: open", (s, a) => ShowForm()));
+                menu.Items.Add("Mark issue now…", null, Ui.G("tray: mark issue", (s, a) => { if (ShowForm()) _form.MarkIssue(); }));
+                menu.Items.Add("Capture snapshot", null, Ui.G("tray: snapshot", (s, a) => { if (ShowForm()) _form.Snapshot("tray"); }));
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add("Exit monitor", null, Ui.G("tray: exit", (s, a) => ExitRequested()));
+                _icon = new NotifyIcon { Icon = IconFactory.ForState(3), Text = "AVDSaPM - starting", ContextMenuStrip = menu, Visible = true };
+                _icon.DoubleClick += Ui.G("tray: open", (s, a) => ShowForm());
+                _icon.BalloonTipClicked += Ui.G("tray: open", (s, a) => ShowForm());
+                _timer.Tick += (s, a) => Tick();
+                _timer.Start();
+                _e.Alerts.Raised += OnAlert;
+                _showHandler = () => _sync.Post(_ => ShowForm(), null);
+                Program.ShowRequested += _showHandler;
             }
-            _form.Show();
-            if (_form.WindowState == FormWindowState.Minimized) _form.WindowState = FormWindowState.Normal;
-            _form.Activate();
+            catch
+            {
+                try { Dispose(); } catch { }
+                throw;
+            }
+            AgentStatus.UiState = "running";
+            // Open the window once the message loop runs, so a failure goes through the normal UI recovery.
+            if (showWindow) _sync.Post(_ => ShowForm(), null);
         }
 
-        public MainForm Form { get { if (_form == null) { _form = new MainForm(_e); } return _form; } }
+        /// <summary>Shows the main window, creating it if needed. False if it could not be created (the UI is then rebuilt).</summary>
+        public bool ShowForm()
+        {
+            Program.UiWantVisible = true;
+            try
+            {
+                if (_form == null || _form.IsDisposed)
+                {
+                    _form = new MainForm(_e);
+                    _form.ClosedToTray += () =>
+                    {
+                        Program.UiWantVisible = false;
+                        if (_toldAboutTray) return;
+                        _toldAboutTray = true;
+                        try { _icon.ShowBalloonTip(4000, "AVDSaPM is still monitoring", "Closed to the notification area. Right-click the icon to exit.", ToolTipIcon.Info); } catch { }
+                    };
+                }
+                _form.Show();
+                if (_form.WindowState == FormWindowState.Minimized) _form.WindowState = FormWindowState.Normal;
+                _form.Activate();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                // Typically "Error creating window handle" / out of atoms: retrying in this UI instance won't help.
+                Log.Error("ui", "main window could not be opened - rebuilding the UI", ex);
+                try { if (_form != null) { _form.AllowClose = true; _form.Dispose(); } } catch { }
+                _form = null;
+                Program.RequestUiRestart("main window could not be opened: " + ex.GetType().Name + ": " + ex.Message);
+                return false;
+            }
+        }
+
+        public bool FormVisible { get { try { return _form != null && !_form.IsDisposed && _form.Visible; } catch { return false; } } }
 
         private void Tick()
         {
@@ -153,11 +183,12 @@ namespace AVDSaPM.UI
         {
             if (disposing)
             {
-                _timer.Dispose();
-                _e.Alerts.Raised -= OnAlert;
-                Program.ShowRequested -= _showHandler;
-                _icon.Visible = false; _icon.Dispose();
-                if (_form != null) { _form.AllowClose = true; _form.Close(); _form.Dispose(); }
+                // Each step on its own: on a sick desktop any of them can throw, and the rest must still run.
+                try { _timer.Dispose(); } catch { }
+                try { _e.Alerts.Raised -= OnAlert; } catch { }
+                if (_showHandler != null) Program.ShowRequested -= _showHandler;
+                try { if (_icon != null) { _icon.Visible = false; _icon.Dispose(); } } catch { }
+                try { if (_form != null) { _form.AllowClose = true; _form.Close(); _form.Dispose(); } } catch { }
             }
             base.Dispose(disposing);
         }

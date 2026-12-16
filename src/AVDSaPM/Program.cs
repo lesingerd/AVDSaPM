@@ -30,6 +30,12 @@ namespace AVDSaPM
         private static volatile SynchronizationContext _uiSync;
         private static int _uiFailures;
         private static bool _relaunched;
+        private static volatile string _uiRestartReason;
+        /// <summary>The user has the main window open (it is reopened after a UI rebuild or relaunch).</summary>
+        public static volatile bool UiWantVisible;
+        public static int UiFailureCount => _uiFailures;
+        /// <summary>Test hook: --simulate-ui-errors N makes every status refresh throw until the UI has failed N times.</summary>
+        public static bool SimulateUiError => int.TryParse(Value("--simulate-ui-errors"), out int n) && _uiFailures < n;
 
         [DllImport("kernel32.dll")] private static extern bool AttachConsole(int pid);
         [DllImport("kernel32.dll")] private static extern bool AllocConsole();
@@ -43,7 +49,10 @@ namespace AVDSaPM
   AVDSaPM.exe --uninstall           Remove the service (admin)
   AVDSaPM.exe --console             Run the collector in a console window (debug / no install)
   AVDSaPM.exe --snapshot [folder]   Write one full diagnostic snapshot and exit
-  Options: --minimized  --headless  --redact  --verbose";
+  AVDSaPM.exe --platform            Print the detected hosting platform (Azure / Azure Local / ...) and exit
+  AVDSaPM.exe --write-config <file> Write a commented configuration template and exit
+  AVDSaPM.exe --version             Print the version and exit
+  Options: --minimized  --show  --headless  --redact  --verbose";
 
         [STAThread]
         public static int Main(string[] args)
@@ -52,6 +61,25 @@ namespace AVDSaPM
             if (Has("--redact")) Redactor.Enabled = true;
             if (Has("--verbose")) Log.Verbose = true;
             if (Has("--help") || Has("/?") || Has("-h")) { Console(); Say(Usage); return 0; }
+            if (Has("--version")) { Console(); Say(typeof(Program).Assembly.GetName().Version.ToString(3)); return 0; }
+            if (Has("--write-config"))
+            {
+                Console();
+                var path = Value("--write-config");
+                if (string.IsNullOrEmpty(path)) { Say("--write-config needs a file path"); return 2; }
+                try { File.WriteAllLines(path, Config.NewFileHeader()); Say("Configuration template written to " + path); return 0; }
+                catch (Exception ex) { Say("Cannot write " + path + ": " + ex.Message); return 1; }
+            }
+            if (Has("--platform"))
+            {
+                Console();
+                var p = PlatformCollector.Detect(Config.Load().Get("Platform"));
+                Say($"Platform: {p.Label} ({p.Confidence})");
+                foreach (var x in p.Evidence) Say("  evidence: " + x);
+                foreach (var kv in p.Arc) Say($"  arc {kv.Key}: {kv.Value}");
+                foreach (var x in p.Notes) Say("  note: " + x);
+                return 0;
+            }
 
             var cfg = Config.Load();
             if (Value("--share") is string share && !Has("--install"))
@@ -132,11 +160,13 @@ namespace AVDSaPM
             {
                 while (WaitHandle.WaitAny(new WaitHandle[] { show, ExitEvent }) == 0)
                 {
-                    try { ShowRequested?.Invoke(); } catch { }
+                    // One handler at a time: a handler left behind by a dead UI thread must not block the live one.
+                    var handlers = ShowRequested?.GetInvocationList() ?? new Delegate[0];
+                    foreach (Action h in handlers) { try { h(); } catch (Exception ex) { Log.Debug("ui", "show request: " + ex.Message); } }
                 }
             }) { IsBackground = true, Name = "show-signal" }.Start();
 
-            if (!engine.Headless) StartUi(engine, showWindow: !Has("--agent") && !Has("--minimized"));
+            if (!engine.Headless) StartUi(engine, showWindow: Has("--show") || (!Has("--agent") && !Has("--minimized")));
             else AgentStatus.UiState = "headless";
 
             ExitEvent.WaitOne();
@@ -162,38 +192,37 @@ namespace AVDSaPM
         private static void UiThread(Engine e, bool showWindow)
         {
             TrayContext ctx = null;
-            int threadExceptions = 0; DateTime window = DateTime.UtcNow;
+            DateTime runningSince = DateTime.MaxValue;
+            string failure = null; Exception failureEx = null;
+            _uiRestartReason = null;
             try
             {
                 AgentStatus.UiState = "starting";
                 try { Application.EnableVisualStyles(); } catch { }
                 try { Application.SetCompatibleTextRenderingDefault(false); } catch { }
                 try { Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException); } catch { }
-                Application.ThreadException += (s, a) =>
-                {
-                    Log.Error("ui", "UI exception (UI keeps running)", a.Exception);
-                    if ((DateTime.UtcNow - window).TotalMinutes > 1) { window = DateTime.UtcNow; threadExceptions = 0; }
-                    if (++threadExceptions > 20) { Log.Error("ui", "too many UI exceptions - restarting UI"); AgentStatus.UiFailures++; Application.ExitThread(); }
-                };
-                // Test hook: --simulate-ui-failures N makes the first N UI starts fail like an exhausted atom table.
+                // Never show WinForms' modal "unhandled exception" dialog: it blocks the UI thread until
+                // someone clicks it, and on an unstable session the next error arrives right behind it.
+                // Errors are counted; a burst rebuilds the UI. The rebuild is posted, never done inside this
+                // handler: exiting the thread here would drop this handler while WinForms is still
+                // dispatching queued callbacks, and the next error would then get the default dialog.
+                Application.ThreadException += (s, a) => Ui.Fault("UI thread", a.Exception);
+                // Test hooks: --simulate-ui-failures N makes the first N UI starts fail like an exhausted
+                // atom table; --simulate-ui-errors makes every refresh throw (exercises the rebuild path).
                 if (int.TryParse(Value("--simulate-ui-failures"), out int sim) && _uiFailures < sim)
                     throw new System.ComponentModel.Win32Exception(8, "Not enough memory resources are available to process this command (simulated)");
                 ctx = new TrayContext(e, showWindow);
                 _tray = ctx;
                 _uiSync = SynchronizationContext.Current;
                 if (_uiFailures > 0) Log.Info("ui", $"UI started after {_uiFailures} failure(s)");
+                runningSince = DateTime.UtcNow;
                 Application.Run(ctx);
+                if (_uiRestartReason != null && !ExitEvent.WaitOne(0)) failure = _uiRestartReason;
             }
             catch (Exception ex)
             {
-                _uiFailures++;
-                AgentStatus.UiFailures = _uiFailures;
-                AgentStatus.UiState = "failed";
-                AgentStatus.LastUiError = ex.GetType().Name + ": " + ex.Message;
-                int g = -1, u = -1;
-                try { g = AtomCollector.Scan(false, false).count; u = AtomCollector.Scan(true, false).count; } catch { }
-                Log.Error("ui", $"UI could not start (failure #{_uiFailures}; global atoms {g}, user atoms {u}) - collection continues headless", ex);
-                e.Store.Write("ui-failure", new Rec { { "failures", _uiFailures }, { "error", AgentStatus.LastUiError }, { "globalAtoms", g }, { "userAtoms", u } });
+                failure = (runningSince == DateTime.MaxValue ? "UI could not start: " : "UI failed: ") + ex.GetType().Name + ": " + ex.Message;
+                failureEx = ex;
             }
             finally
             {
@@ -201,15 +230,42 @@ namespace AVDSaPM
                 try { ctx?.Dispose(); } catch { }
             }
             if (ExitEvent.WaitOne(0)) return;
-            if (AgentStatus.UiState == "running") { AgentStatus.UiState = "restarting"; }
-            int delay = Math.Min(300, 15 * (1 << Math.Min(5, Math.Max(0, _uiFailures - 1))));
-            if (_uiFailures == 3 && !Has("--no-relaunch"))
+            if (failure != null)
             {
-                Relaunch("UI failed 3 times - starting a fresh process");
+                // A UI that ran fine for a long time before failing starts the escalation from scratch.
+                if (runningSince != DateTime.MaxValue && (DateTime.UtcNow - runningSince).TotalMinutes >= 30) _uiFailures = 0;
+                _uiFailures++;
+                AgentStatus.UiFailures = _uiFailures;
+                AgentStatus.UiState = "failed";
+                AgentStatus.LastUiError = failure;
+                int g = -1, u = -1;
+                try { g = AtomCollector.Scan(false, false).count; u = AtomCollector.Scan(true, false).count; } catch { }
+                Log.Error("ui", $"{failure} (failure #{_uiFailures}; global atoms {g}, user atoms {u}) - collection continues, UI will be retried", failureEx);
+                try { e.Store?.Write("ui-failure", new Rec { { "failures", _uiFailures }, { "error", failure }, { "globalAtoms", g }, { "userAtoms", u } }); } catch { }
+            }
+            else if (AgentStatus.UiState == "running") AgentStatus.UiState = "restarting";
+            int delay = Math.Min(300, 15 * (1 << Math.Min(5, Math.Max(0, _uiFailures - 1))));
+            if (_uiFailures >= 3 && _uiFailures % 3 == 0 && !Has("--no-relaunch"))
+            {
+                Relaunch($"UI failed {_uiFailures} times - starting a fresh process");
                 return;
             }
-            Log.Info("ui", $"retrying UI in {delay}s");
-            new Thread(() => { if (!ExitEvent.WaitOne(delay * 1000)) StartUi(e, false); }) { IsBackground = true, Name = "ui-retry" }.Start();
+            bool show = UiWantVisible;
+            Log.Info("ui", $"retrying UI in {delay}s" + (show ? " (window will reopen)" : ""));
+            new Thread(() => { if (!ExitEvent.WaitOne(delay * 1000)) StartUi(e, show); }) { IsBackground = true, Name = "ui-retry" }.Start();
+        }
+
+        /// <summary>
+        /// Rebuilds the UI (fresh windows and handles) without stopping collection. Safe from any
+        /// thread and from inside error handlers: the exit is posted to the UI message loop.
+        /// </summary>
+        public static void RequestUiRestart(string reason)
+        {
+            var sync = _uiSync; var t = _tray;
+            if (sync == null || t == null || _uiRestartReason != null) return;
+            _uiRestartReason = reason;
+            Log.Warn("ui", "rebuilding the UI: " + reason);
+            try { sync.Post(_ => { try { t.ExitThread(); } catch { } }, null); } catch { }
         }
 
         private static void StopUi()
@@ -232,9 +288,11 @@ namespace AVDSaPM
                 {
                     if (_args[i].Equals("--takeover", StringComparison.OrdinalIgnoreCase) || _args[i].Equals("--ui-failures", StringComparison.OrdinalIgnoreCase)) { i++; continue; }
                     if (_args[i].Equals("--share", StringComparison.OrdinalIgnoreCase)) { i++; continue; } // already saved
+                    if (_args[i].Equals("--show", StringComparison.OrdinalIgnoreCase)) continue;
                     keep.Add(_args[i]);
                 }
-                if (!keep.Contains("--minimized") && !keep.Contains("--agent")) keep.Add("--minimized");
+                if (UiWantVisible) keep.Add("--show");   // the user had the window open: reopen it
+                else if (!keep.Contains("--minimized") && !keep.Contains("--agent")) keep.Add("--minimized");
                 keep.Add("--takeover"); keep.Add(Process.GetCurrentProcess().Id.ToString());
                 keep.Add("--ui-failures"); keep.Add(_uiFailures.ToString());
                 var psi = new ProcessStartInfo(Config.ExePath, string.Join(" ", keep.Select(a => a.Contains(" ") ? "\"" + a + "\"" : a))) { UseShellExecute = false };

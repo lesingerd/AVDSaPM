@@ -53,9 +53,18 @@ namespace AVDSaPM.UI
             _t.Columns.Add("_key", typeof(string));
             foreach (var (n, ty) in cols) _t.Columns.Add(n, ty);
             DataSource = new DataView(_t);
-            DataBindingComplete += (s, e) => { if (Columns.Contains("_key")) Columns["_key"].Visible = false; ApplyWidths(); };
+            DataBindingComplete += (s, e) =>
+            {
+                if (Columns.Contains("_key")) Columns["_key"].Visible = false;
+                foreach (var h in _hidden) if (Columns.Contains(h)) Columns[h].Visible = false;
+                ApplyWidths();
+            };
             CellFormatting += OnFormat;
         }
+
+        private readonly HashSet<string> _hidden = new HashSet<string>();
+        /// <summary>Columns kept for sorting only.</summary>
+        public void Hide(params string[] cols) { foreach (var c in cols) { _hidden.Add(c); if (Columns.Contains(c)) Columns[c].Visible = false; } }
 
         private int[] _widths;
         public void Widths(params int[] w) { _widths = w; ApplyWidths(); }
@@ -119,7 +128,8 @@ namespace AVDSaPM.UI
             finally { _t.EndLoadData(); }
         }
 
-        public string SelectedKey => CurrentRow?.Cells["_key"]?.Value as string;
+        /// <summary>Key of the selected row. SelectedRows first: SelectionChanged fires before CurrentRow moves.</summary>
+        public string SelectedKey => (SelectedRows.Count > 0 ? SelectedRows[0] : CurrentRow)?.Cells["_key"]?.Value as string;
     }
 
     /// <summary>Headline value with a sparkline (Task Manager style). Owner-drawn, cached GDI objects only.</summary>
@@ -185,6 +195,40 @@ namespace AVDSaPM.UI
         public static readonly float K = GetK();
         private static float GetK() { try { using (var g = Graphics.FromHwnd(IntPtr.Zero)) return Math.Max(1f, g.DpiX / 96f); } catch { return 1f; } }
         public static int S(int px) => (int)Math.Round(px * K);
+
+        // ---- error containment: a UI error is logged and counted, never shown as a dialog.
+        private static readonly object FaultGate = new object();
+        private static int _faults; private static DateTime _faultWindow = DateTime.UtcNow;
+        /// <summary>UI errors within a minute that trigger a rebuild of the UI (fresh windows / handles).</summary>
+        public const int FaultsBeforeRestart = 10;
+
+        /// <summary>Runs a UI action; an exception is logged and counted instead of escaping to WinForms.</summary>
+        public static void Guard(string where, Action a)
+        {
+            try { a(); }
+            catch (Exception ex) { Fault(where, ex); }
+        }
+
+        /// <summary>Event handler wrapped in <see cref="Guard"/>.</summary>
+        public static EventHandler G(string where, EventHandler h) => (s, e) => Guard(where, () => h(s, e));
+
+        /// <summary>
+        /// Records a UI error. When the session is unstable (atom table / desktop heap / GDI exhausted)
+        /// errors repeat quickly: after <see cref="FaultsBeforeRestart"/> in a minute the UI is rebuilt
+        /// (Program retries with back-off and relaunches the process if that keeps failing).
+        /// </summary>
+        public static void Fault(string where, Exception ex)
+        {
+            int n;
+            lock (FaultGate)
+            {
+                if ((DateTime.UtcNow - _faultWindow).TotalMinutes >= 1) { _faultWindow = DateTime.UtcNow; _faults = 0; }
+                n = ++_faults;
+            }
+            if (n <= 3) Log.Warn("ui", $"UI error in {where} (UI keeps running): {Log.Describe(ex)}");
+            else if (n == 4) Log.Warn("ui", "more UI errors this minute - not logging each one");
+            if (n == FaultsBeforeRestart) Program.RequestUiRestart($"{n} UI errors within a minute (last in {where}: {ex.GetType().Name}: {ex.Message})");
+        }
 
         public static TextBox ReadOnlyText(bool mono = true) => new TextBox
         {

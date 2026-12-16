@@ -39,7 +39,7 @@ namespace AVDSaPM.UI
             buttons.Controls.Add(Btn("Open data folder", (s, a) => OpenData()));
             buttons.Controls.Add(Btn("Settings file", (s, a) => OpenIni()));
             _redact.Checked = Redactor.Enabled;
-            _redact.CheckedChanged += (s, a) => { Redactor.Enabled = _redact.Checked; RefreshAll(); Invalidate(true); };
+            _redact.CheckedChanged += Ui.G("redact", (s, a) => { Redactor.Enabled = _redact.Checked; RefreshAll(); Invalidate(true); });
             buttons.Controls.Add(_redact);
             top.Controls.Add(_status, 0, 0); top.Controls.Add(buttons, 1, 0);
 
@@ -58,7 +58,7 @@ namespace AVDSaPM.UI
         private static Button Btn(string text, EventHandler click)
         {
             var b = new Button { Text = text, AutoSize = true, FlatStyle = FlatStyle.System, Margin = new Padding(3, 3, 3, 0) };
-            b.Click += click; return b;
+            b.Click += Ui.G(text, click); return b;
         }
 
         private TabPage AddTab(string title, Control content, Action refresh)
@@ -66,27 +66,32 @@ namespace AVDSaPM.UI
             var p = new TabPage(title) { BackColor = Theme.Back, Padding = new Padding(4) };
             p.Controls.Add(content);
             _tabs.TabPages.Add(p);
-            _refresh[p] = () => { try { refresh(); } catch (Exception ex) { Log.Debug("ui", title + ": " + ex.Message); } };
+            _refresh[p] = () => Ui.Guard(title + " tab", refresh);
             return p;
         }
 
+        /// <summary>Called from the timer, tab changes, Shown and filters: never throws (see <see cref="Ui.Guard"/>).</summary>
         public void RefreshCurrent()
         {
-            UpdateStatus();
-            if (_tabs.SelectedTab != null && _refresh.TryGetValue(_tabs.SelectedTab, out var r)) r();
+            if (IsDisposed) return;
+            Ui.Guard("status line", UpdateStatus);
+            Ui.Guard("refresh", () => { if (_tabs.SelectedTab != null && _refresh.TryGetValue(_tabs.SelectedTab, out var r)) r(); });
         }
 
-        private void RefreshAll() { UpdateStatus(); foreach (var r in _refresh.Values) r(); }
+        private void RefreshAll() { Ui.Guard("status line", UpdateStatus); foreach (var r in _refresh.Values) r(); }
 
         public IEnumerable<TabPage> Pages => _tabs.TabPages.Cast<TabPage>();
         public void Select(TabPage p) { _tabs.SelectedTab = p; RefreshCurrent(); }
 
         private void UpdateStatus()
         {
-            var sinks = _e.Store.Sinks.ToList();
+            if (Program.SimulateUiError) throw new NullReferenceException("simulated UI error (--simulate-ui-errors)");
+            var sinks = _e.Store?.Sinks.ToList() ?? new List<Sink>();
             var local = sinks.FirstOrDefault(s => !s.IsShare); var share = sinks.FirstOrDefault(s => s.IsShare);
             string role = _e.Role == Role.Agent ? "Agent (session " + _e.SessionId + ")" + (_e.ServicePresent ? " + service" : " - service not detected") : _e.Role.ToString();
-            _status.Text = Redactor.Apply($"{Environment.MachineName}  |  {role}  |  Data: {local?.Root ?? "MEMORY ONLY"} [{local?.State}]  |  Share: " +
+            var plat = _e.State.Platform;
+            string where = plat == null ? "" : "  |  " + plat.LabelWithConfidence + (!string.IsNullOrEmpty(plat.PhysicalHost) && plat.Kind != PlatformKind.AzureVm ? " on " + plat.PhysicalHost : "");
+            _status.Text = Redactor.Apply($"{Environment.MachineName}{where}  |  {role}  |  Data: {local?.Root ?? "MEMORY ONLY"} [{local?.State}]  |  Share: " +
                 (share == null ? "not configured" : $"{share.Root} [{share.State}]") + $"  |  v{_e.Version}  up {(DateTime.UtcNow - _e.StartedUtc).TotalHours:0.0}h");
         }
 
@@ -151,12 +156,13 @@ namespace AVDSaPM.UI
                 Set("rtt", Ms(c.RdpRttMs), double.IsNaN(c.RdpRttMs) ? "no RemoteFX network data (not an RDP session?)" : "max of TCP/UDP RTT across sessions", Lvl(c.RdpRttMs, cfg.GetInt("RdpRttWarnMs"), cfg.GetInt("RdpRttWarnMs") * 2.5), !double.IsNaN(c.RdpRttMs));
                 Set("input", Ms(c.InputDelayMaxMs), double.IsNaN(c.InputDelayMaxMs) ? "counter not available" : "worst session, last interval", Lvl(c.InputDelayMaxMs, cfg.GetInt("InputDelayWarnMs"), cfg.GetInt("InputDelayWarnMs") * 4), !double.IsNaN(c.InputDelayMaxMs));
             }
-            var pr = st.StorageProbes;
-            if (pr != null && pr.Results.Count > 0)
+            var prAll = st.StorageProbes?.Results ?? new List<ProbeResult>();
+            var pr = prAll.Where(r => !r.Target.IsAvd).ToList();
+            if (pr.Count > 0)
             {
-                var bad = pr.Results.Count(r => !r.Ok);
-                var worst = pr.Results.Where(r => r.Ok).Select(r => r.ConnectMs).DefaultIfEmpty(double.NaN).Max();
-                Set("probe", bad > 0 ? $"{bad} failing" : Ms(worst), $"{pr.Results.Count} target(s): " + string.Join(", ", pr.Results.Select(r => r.Target.Host).Distinct().Take(2)), bad > 0 ? AlertSeverity.Critical : AlertSeverity.Info);
+                var bad = pr.Count(r => !r.Ok);
+                var worst = pr.Where(r => r.Ok).Select(r => r.ConnectMs).DefaultIfEmpty(double.NaN).Max();
+                Set("probe", bad > 0 ? $"{bad} failing" : Ms(worst), $"{pr.Count} target(s): " + string.Join(", ", pr.Select(r => r.Target.Host).Distinct().Take(2)), bad > 0 ? AlertSeverity.Critical : AlertSeverity.Info);
             }
             else Set("probe", "-", "no FSLogix / share targets configured", AlertSeverity.Info, false);
             var tcp = st.Tcp;
@@ -291,7 +297,8 @@ namespace AVDSaPM.UI
         }
 
         // ------------------------------------------------------------------ FSLogix
-        private Grid _fChecks, _fSessions, _fConfig, _fProbes; private TextBox _fProblems, _fTail;
+        private Grid _fChecks, _fSessions, _fConfig, _fProbes, _fGroups; private TextBox _fProblems, _fTail, _fGroupDetail;
+        private List<FslLogGroup> _fGroupList = new List<FslLogGroup>();
         private void BuildFslogix()
         {
             _fChecks = new Grid(("Status", typeof(string)), ("Check", typeof(string)), ("Detail", typeof(string))); _fChecks.Widths(60, 260, -300);
@@ -301,9 +308,21 @@ namespace AVDSaPM.UI
             _fProbes = new Grid(("Source", typeof(string)), ("Host", typeof(string)), ("Port", typeof(int)), ("OK", typeof(string)), ("Connect ms", typeof(double)), ("Result", typeof(string)));
             _fProbes.Widths(180, 260, 50, 40, 80, -300);
             _fProbes.RowColor = r => r.Cells["OK"].Value as string == "no" ? Theme.Crit : (Color?)null;
-            _fProblems = Ui.ReadOnlyText(); _fTail = Ui.ReadOnlyText();
+            _fProblems = Ui.ReadOnlyText(); _fTail = Ui.ReadOnlyText(); _fGroupDetail = Ui.ReadOnlyText();
+            _fGroups = new Grid(("Assessment", typeof(string)), ("Level", typeof(string)), ("Area", typeof(string)), ("Count", typeof(int)), ("Since start", typeof(int)),
+                ("First", typeof(DateTime)), ("Last", typeof(DateTime)), ("Code", typeof(string)), ("Message (variable parts as # / <path> / <sid>)", typeof(string)), ("Rank", typeof(int)));
+            _fGroups.Widths(80, 55, 140, 60, 75, 135, 135, 190, -400, 10);
+            _fGroups.Hide("Rank");
+            _fGroups.Sort("Rank DESC, Last", true);
+            _fGroups.RowColor = r =>
+            {
+                var a = r.Cells["Assessment"].Value as string;
+                return a == "critical" ? Theme.Crit : a == "notable" ? Theme.Warn : a == "benign" ? Theme.Muted : (Color?)null;
+            };
+            _fGroups.SelectionChanged += Ui.G("FSLogix log selection", (s, a) => ShowGroupDetail());
+            var grouped = Ui.Split(_fGroups, _fGroupDetail, Orientation.Horizontal, -62);
             var inner = new TabControl { Dock = DockStyle.Fill };
-            foreach (var (t, c) in new (string, Control)[] { ("Health checks", _fChecks), ("Sessions", _fSessions), ("Configuration", _fConfig), ("Storage reachability", _fProbes), ("Log errors / warnings", _fProblems), ("Log tail", _fTail) })
+            foreach (var (t, c) in new (string, Control)[] { ("Health checks", _fChecks), ("Sessions", _fSessions), ("Configuration", _fConfig), ("Storage reachability", _fProbes), ("Log errors / warnings", grouped), ("Raw errors / warnings", _fProblems), ("Log tail", _fTail) })
             { var tp = new TabPage(t) { BackColor = Theme.Back }; tp.Controls.Add(c); inner.TabPages.Add(tp); }
             AddTab("FSLogix", inner, () =>
             {
@@ -312,10 +331,58 @@ namespace AVDSaPM.UI
                 _fSessions.SetRows(f.Sessions.SelectMany(s => s.Values.Select(v => (s.Kind + s.Sid + v.Path + v.Name, new object[] { s.Kind, s.User, s.Sid, (v.Path.Length > 0 && v.Path.EndsWith(s.Sid) ? "" : v.Path.Substring(v.Path.LastIndexOf('\\') + 1) + "\\") + v.Name, v.Value }))));
                 _fConfig.SetRows(f.Config.Select(c => (c.Path + "|" + c.Name, new object[] { c.Path, c.Name, c.Value })));
                 var pr = _e.State.StorageProbes;
-                if (pr != null) _fProbes.SetRows(pr.Results.Select(r => (r.Target.Source + r.Target.Raw, new object[] { r.Target.Source, r.Target.Host, r.Target.Port, r.Ok ? "yes" : "no", Ui.N(r.ConnectMs), r.Summary })));
+                if (pr != null) _fProbes.SetRows(pr.Results.Where(r => !r.Target.IsAvd).Select(r => (r.Target.Source + r.Target.Raw, new object[] { r.Target.Source, r.Target.Host, r.Target.Port, r.Ok ? "yes" : "no", Ui.N(r.ConnectMs), r.Summary })));
                 SetText(_fProblems, string.Join(Environment.NewLine, Enumerable.Reverse(f.RecentProblems)));
                 SetText(_fTail, string.Join(Environment.NewLine, f.Tail.Skip(Math.Max(0, f.Tail.Count - 300))));
+                _fGroupList = f.LogGroups;
+                _fGroups.SetRows(f.LogGroups.Select(g => (g.Key, new object[] { AssessmentText(g.Assessment), g.Level, g.Area, g.Count, g.CountSinceStart,
+                    (object)g.First, (object)g.Last, (g.Code + "  " + g.CodeText).Trim(), g.Pattern, g.Rank })));
+                Ui.Guard("FSLogix log detail", ShowGroupDetail);
             });
+        }
+
+        private static IEnumerable<string> Wrap(string s, int width)
+        {
+            var line = new System.Text.StringBuilder();
+            foreach (var w in s.Split(' '))
+            {
+                if (line.Length > 0 && line.Length + 1 + w.Length > width) { yield return line.ToString(); line.Clear().Append("  "); }
+                if (line.Length > 0 && line.ToString() != "  ") line.Append(' ');
+                line.Append(w);
+            }
+            if (line.Length > 0) yield return line.ToString();
+        }
+
+        public static string PidName(int pid, DateTime? at) => ProcessNameCache.NameOf(pid, at) ?? "(not seen by AVDSaPM - short-lived, or before it started)";
+
+        private static string AssessmentText(FslAssessment a) => a == FslAssessment.Unknown ? "" : a.ToString().ToLowerInvariant();
+
+        private void ShowGroupDetail()
+        {
+            var g = _fGroupList.FirstOrDefault(x => x.Key == _fGroups.SelectedKey);
+            if (g == null) { SetText(_fGroupDetail, _fGroupList.Count == 0 ? "No FSLogix ERROR / WARN lines seen." : "Select a message to see what it means, the pids it names and the latest lines."); return; }
+            SetText(_fGroupDetail, FslGroupDetail(g));
+        }
+
+        /// <summary>Plain-text explanation of one FSLogix message group (UI detail pane and snapshot report).</summary>
+        public static string FslGroupDetail(FslLogGroup g)
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine($"{g.Area}  {g.Level}{(g.Code.Length > 0 ? "  code " + g.Code : "")}{(g.CodeText.Length > 0 ? " = " + g.CodeText : "")}");
+            sb.AppendLine($"{g.Count} line(s), {g.CountSinceStart} since AVDSaPM started" + (g.First.HasValue ? $", {g.First:yyyy-MM-dd HH:mm:ss} .. {g.Last:yyyy-MM-dd HH:mm:ss}" : ""));
+            if (g.Hint.Length > 0) { sb.AppendLine(); foreach (var l in Wrap($"[{AssessmentText(g.Assessment)}] {g.Hint}", 110)) sb.AppendLine(l); }
+            if (g.Pids.Count > 0)
+            {
+                sb.AppendLine().AppendLine("Process ids in these lines:");
+                foreach (var grp in g.Pids.GroupBy(p => p.pid).Reverse().Take(20))
+                {
+                    var at = grp.Last().at;
+                    sb.AppendLine($"  pid {grp.Key,-7} {(at.HasValue ? at.Value.ToString("HH:mm:ss") : "")}  {PidName(grp.Key, at)}");
+                }
+            }
+            sb.AppendLine().AppendLine("Latest lines:");
+            foreach (var l in Enumerable.Reverse(g.Recent)) sb.AppendLine("  " + l);
+            return sb.ToString();
         }
 
         private static void SetText(TextBox t, string s)
@@ -338,8 +405,8 @@ namespace AVDSaPM.UI
             _timeline = new Grid(("Offset s", typeof(double)), ("Gap s", typeof(double)), ("Source", typeof(string)), ("Event", typeof(string)), ("Level", typeof(string)), ("Message", typeof(string)));
             _timeline.Widths(70, 60, 190, 230, 70, -400);
             _timeline.RowColor = r => r.Cells["Gap s"].Value is double g && g >= 10 ? Theme.Warn : r.Cells["Level"].Value as string == "Error" ? Theme.Crit : (Color?)null;
-            _traces.SelectionChanged += (s, a) => SetText(_traceDetail, _traces.CurrentRow?.Cells["Milestones (seconds from detection)"].Value + Environment.NewLine + _traces.CurrentRow?.Cells["Flags"].Value);
-            _evLogons.SelectionChanged += (s, a) => LoadTimeline();
+            _traces.SelectionChanged += Ui.G("logon trace selection", (s, a) => SetText(_traceDetail, _traces.CurrentRow?.Cells["Milestones (seconds from detection)"].Value + Environment.NewLine + _traces.CurrentRow?.Cells["Flags"].Value));
+            _evLogons.SelectionChanged += Ui.G("logon selection", (s, a) => LoadTimeline());
             var refresh = Btn("Reload from event log", (s, a) => { _lastLogonLoad = DateTime.MinValue; LoadLogons(); });
             var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = Ui.S(34) }; bar.Controls.Add(refresh);
             bar.Controls.Add(new Label { AutoSize = true, ForeColor = Theme.Muted, Margin = new Padding(10, 8, 0, 0), Text = "Select a logon to rebuild its timeline from event logs (−2 min … +10 min). Gaps ≥ 10 s are highlighted." });
@@ -416,7 +483,7 @@ namespace AVDSaPM.UI
             var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = Ui.S(32) };
             bar.Controls.Add(new Label { Text = "Filter:", AutoSize = true, Margin = new Padding(2, 7, 2, 0) }); bar.Controls.Add(_evFilter); bar.Controls.Add(_evLevel);
             var detail = Ui.ReadOnlyText(false); detail.WordWrap = true;
-            _events.SelectionChanged += (s, a) => SetText(detail, _events.CurrentRow?.Cells["Message"].Value as string);
+            _events.SelectionChanged += Ui.G("event selection", (s, a) => SetText(detail, _events.CurrentRow?.Cells["Message"].Value as string));
             _evFilter.TextChanged += (s, a) => RefreshCurrent(); _evLevel.SelectedIndexChanged += (s, a) => RefreshCurrent();
             var p = new Panel { Dock = DockStyle.Fill }; p.Controls.Add(Ui.Split(_events, detail, Orientation.Horizontal, 480)); p.Controls.Add(bar);
             AddTab("Events", p, () =>
@@ -435,21 +502,38 @@ namespace AVDSaPM.UI
         {
             _avd = new Grid(("Section", typeof(string)), ("Name", typeof(string)), ("Value", typeof(string)));
             _avd.Widths(170, 330, -400);
-            AddTab("AVD & Azure", _avd, () =>
+            AddTab("AVD & Platform", _avd, () =>
             {
                 var rows = new List<(string, object[])>();
                 void add(string sec, string n, string v) => rows.Add((sec + "|" + n + "|" + rows.Count, new object[] { sec, n, v }));
-                var s = _e.State.System; var a = _e.State.Avd; var z = _e.State.Azure;
+                var s = _e.State.System; var a = _e.State.Avd; var z = _e.State.Azure; var pl = _e.State.Platform;
                 add("Host", "Computer", Environment.MachineName);
                 if (a != null) { add("Host", "OS", a.OsCaption + " (" + a.EditionId + ")"); add("Host", "Build", a.OsBuild); }
                 if (s != null) { add("Host", "Uptime", $"{s.UptimeHours:0.0} h"); add("Host", "Memory", $"{s.TotalPhysMB / 1024:0.0} GB, {s.Cpus} logical CPUs"); }
+                if (pl != null)
+                {
+                    add("Platform", "Detected", pl.Label + "  ·  " + pl.Confidence);
+                    if (pl.Hypervisor.Length > 0) add("Platform", "Hypervisor", pl.Hypervisor);
+                    add("Platform", "Firmware", $"{pl.Manufacturer} / {pl.Product}  ·  BIOS {pl.BiosVersion}");
+                    if (pl.PhysicalHost.Length > 0) add("Platform", "Physical host", pl.PhysicalHost + (pl.PhysicalHostFqdn.Length > 0 && pl.PhysicalHostFqdn != pl.PhysicalHost ? "  (" + pl.PhysicalHostFqdn + ")" : ""));
+                    if (pl.HyperVVmName.Length > 0) add("Platform", "Hyper-V VM name", pl.HyperVVmName);
+                    foreach (var kv in pl.Arc) add("Platform", "Arc agent " + kv.Key, kv.Value);
+                    foreach (var x in pl.Evidence) add("Platform evidence", "", x);
+                    foreach (var x in pl.Notes) add("Platform notes", "", x);
+                }
+                foreach (var r in (_e.State.StorageProbes?.Results ?? new List<ProbeResult>()).Where(r => r.Target.IsAvd))
+                    add("AVD connectivity", r.Target.Source + "  " + r.Target.Host + ":" + r.Target.Port, r.Summary);
                 if (z != null)
                 {
-                    if (!z.IsAzure) add("Azure", "IMDS", z.Error);
-                    foreach (var kv in z.Instance) add("Azure", kv.Key, kv.Value);
-                    add("Azure scheduled events", "Checked", z.EventsCheckedAt?.ToString("HH:mm:ss") ?? "-");
-                    if (z.Events.Count == 0) add("Azure scheduled events", "Pending", "none");
-                    foreach (var ev in z.Events) add("Azure scheduled events", ev.Type + " " + ev.Status, $"not before {ev.NotBefore}, {ev.DurationSec}s, {ev.Description}");
+                    string sec = z.Source.StartsWith("Azure Arc") ? "Azure Arc (HIMDS)" : "Azure (IMDS)";
+                    if (!z.IsAzure) add(sec, "Status", z.Error);
+                    foreach (var kv in z.Instance) add(sec, kv.Key, kv.Value);
+                    if (!z.NotApplicable)
+                    {
+                        add("Azure scheduled events", "Checked", z.EventsCheckedAt?.ToString("HH:mm:ss") ?? "-");
+                        if (z.Events.Count == 0) add("Azure scheduled events", "Pending", "none");
+                        foreach (var ev in z.Events) add("Azure scheduled events", ev.Type + " " + ev.Status, $"not before {ev.NotBefore}, {ev.DurationSec}s, {ev.Description}");
+                    }
                 }
                 if (a != null)
                 {

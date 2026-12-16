@@ -14,7 +14,7 @@ namespace AVDSaPM.Collectors
     public sealed class FslSession { public string Sid, User, Kind; public List<RegItem> Values = new List<RegItem>(); }
     public sealed class Check { public string Name, Status, Detail; } // Status: OK | WARN | FAIL | INFO
 
-    public sealed class StorageTarget { public string Source, Raw, Host, Path; public int Port; }
+    public sealed class StorageTarget { public string Source, Raw, Host, Path; public int Port; public string Kind = "storage"; /* storage | avd */ public bool IsAvd => Kind == "avd"; }
 
     public sealed class FslogixSnapshot
     {
@@ -24,6 +24,7 @@ namespace AVDSaPM.Collectors
         public List<RegItem> Config = new List<RegItem>();
         public List<FslSession> Sessions = new List<FslSession>();
         public List<string> RecentProblems = new List<string>();   // ERROR / WARN log lines
+        public List<FslLogGroup> LogGroups = new List<FslLogGroup>(); // the same lines grouped by message, with assessment
         public List<string> Tail = new List<string>();             // last lines of all logs
         public List<Check> Checks = new List<Check>();
         public List<StorageTarget> Targets = new List<StorageTarget>();
@@ -44,6 +45,7 @@ namespace AVDSaPM.Collectors
         private readonly LinkedList<string> _problems = new LinkedList<string>();
         private readonly LinkedList<(DateTime t, string line)> _problemTimes = new LinkedList<(DateTime, string)>();
         private readonly LinkedList<string> _tail = new LinkedList<string>();
+        private readonly FslogixLogGroups _groups = new FslogixLogGroups();
         private string _lastConfigSig = "", _lastSessionSig = "";
         private DateTime _lastConfigWrite = DateTime.MinValue;
 
@@ -64,6 +66,7 @@ namespace AVDSaPM.Collectors
             s.Targets = Targets(e);
             ReadLogs(e);
             lock (_problems) { s.RecentProblems = _problems.ToList(); s.Tail = _tail.ToList(); }
+            s.LogGroups = _groups.Snapshot();
             var hourAgo = DateTime.Now.AddHours(-1);
             lock (_problems) s.ErrorsLastHour = _problemTimes.Count(x => x.t >= hourAgo && x.line.IndexOf("ERROR", StringComparison.OrdinalIgnoreCase) >= 0);
             s.Checks = Checks(e, s);
@@ -74,6 +77,14 @@ namespace AVDSaPM.Collectors
                 var lastErr = s.RecentProblems.LastOrDefault(l => l.IndexOf("ERROR", StringComparison.OrdinalIgnoreCase) >= 0);
                 e.Alerts.Check("fsl-errors", s.ErrorsLastHour > 0, s.ErrorsLastHour >= 10 ? AlertSeverity.Critical : AlertSeverity.Warning, "FSLogix",
                     () => $"{s.ErrorsLastHour} FSLogix log error(s) in the last hour. Last: {Trim(lastErr, 160)}");
+                // Recognised messages that matter, seen while running in the last hour (lines from before start are history, not alerts).
+                var recent = s.LogGroups.Where(g => g.CountSinceStart > 0 && g.Assessment >= FslAssessment.Notable && g.Last.HasValue && g.Last >= hourAgo).ToList();
+                foreach (var lvl in new[] { FslAssessment.Critical, FslAssessment.Notable })
+                {
+                    var hit = recent.Where(g => g.Assessment == lvl).OrderByDescending(g => g.Last).FirstOrDefault();
+                    e.Alerts.Check("fsl-known-" + lvl.ToString().ToLowerInvariant(), hit != null, lvl == FslAssessment.Critical ? AlertSeverity.Critical : AlertSeverity.Warning, "FSLogix",
+                        () => $"FSLogix {hit.Area}: {Trim(hit.Example, 140)} (x{hit.CountSinceStart}) - {Trim(hit.Hint, 160)}");
+                }
             }
 
             if (!e.OwnsSystemData && e.Role == Role.Agent) return;
@@ -140,17 +151,20 @@ namespace AVDSaPM.Collectors
                 foreach (var line in ReadNew(newest.FullName, out bool initial))
                 {
                     var l = area + " | " + line;
+                    FslLogGroup grp = null;
                     lock (_problems)
                     {
                         _tail.AddLast(l); while (_tail.Count > 400) _tail.RemoveFirst();
                         if (Problem.IsMatch(line))
                         {
+                            grp = _groups.Add(area, newest.Name, newest.LastWriteTime, line, initial);
                             _problems.AddLast(initial ? "(before start) " + l : l); while (_problems.Count > 300) _problems.RemoveFirst();
                             if (!initial) { _problemTimes.AddLast((DateTime.Now, line)); while (_problemTimes.Count > 2000) _problemTimes.RemoveFirst(); }
                         }
                     }
                     if (!initial && Problem.IsMatch(line) && written++ < 200 && (e.OwnsSystemData || e.Role != Role.Agent))
-                        e.Store.Write("fslogix-log", new Rec { { "area", area }, { "file", newest.Name }, { "line", line } });
+                        e.Store.Write("fslogix-log", new Rec { { "area", area }, { "file", newest.Name }, { "line", line },
+                            { "level", grp?.Level }, { "code", grp?.Code }, { "pattern", grp?.Pattern }, { "assessment", grp?.Assessment.ToString() } });
                 }
             }
         }
@@ -180,6 +194,8 @@ namespace AVDSaPM.Collectors
                     if (lastNl < 0) { _offsets[path] = off; return lines; }  // wait for a complete line
                     var complete = text.Substring(0, lastNl + 1);
                     _offsets[path] = off + (unicode ? Encoding.Unicode : Encoding.UTF8).GetByteCount(complete);
+                    // First look started mid-file: the text before the first newline is the tail of a cut line.
+                    if (initial && off > (unicode ? 2 : 0)) { int firstNl = complete.IndexOf('\n'); complete = firstNl >= 0 ? complete.Substring(firstNl + 1) : ""; }
                     foreach (var l in complete.Split('\n')) { var t = l.TrimEnd('\r'); if (t.Trim().Length > 0) lines.Add(Redactor.ScrubSecrets(t)); }
                 }
             }

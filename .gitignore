@@ -21,3 +21,4 @@ snapshot-*/
 # Local scratch
 *.tmp
 *.bak
+dist/

@@ -11,16 +11,15 @@
     <RootNamespace>AVDSaPM</RootNamespace>
     <ApplicationIcon>Resources\AVDSaPM.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Product>AVD Stability and Performance Monitor</Product>
     <Description>AVD session host stability and performance monitor (FSLogix, logon, atoms, leaks)</Description>
     <Copyright>AVDSaPM contributors</Copyright>
     <Nullable>disable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
-    <Deterministic>true</Deterministic>
     <DebugType>embedded</DebugType>
-    <PathMap>$(MSBuildProjectDirectory)=AVDSaPM</PathMap>
+    <!-- Deterministic build and PathMap (repo root => /_/) come from Directory.Build.props -->
   </PropertyGroup>
 
   <ItemGroup>
