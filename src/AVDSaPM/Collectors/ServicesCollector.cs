@@ -35,7 +35,7 @@ namespace AVDSaPM.Collectors
             @"AppReadiness|gpsvc|ProfSvc|Winmgmt|TrustedInstaller|wuauserv|BITS|Themes|AudioSrv|Audiosrv|CryptSvc|Dnscache|LanmanWorkstation|NlaSvc|Netlogon|" +
             @"WinDefend|Sense|MDCoreSvc|SysMain|TabletInputService|TextInputManagementService|ShellHWDetection|UserManager|CoreMessagingRegistrar|" +
             @"WSearch|AppXSvc|StateRepository|MsRdcWebRTCSvc|RemoteDesktop\w*|rdpvideominiport|rdpbus|RDPDR|TSUsbHub|termdd|storvsc|vhdmp|mrxsmb\w*|rdyboost|" +
-            @"Microsoft\.RDInfra\w*|AVD\w*|WVD\w*)$",
+            @"Microsoft\.RDInfra\w*|AVD\w*|WVD\w*|mocguestagent|himds|GCArcService|ExtensionService|AzureEdgeAgent|vmic\w+)$",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private readonly Dictionary<string, (string state, DateTime since)> _pending = new Dictionary<string, (string, DateTime)>();

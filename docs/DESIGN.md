@@ -90,10 +90,26 @@ from session 0, so atom counting runs in the agent inside each user session.
 | Services relevant to AVD / FSLogix / logon (state, PID, start type) | `EnumServicesStatusEx` | 60 s |
 | FSLogix: version, configuration (secrets redacted), per-session state, profile log errors, VHD location reachability & TCP 445 latency | Registry `HKLM\SOFTWARE\FSLogix`, policies, `%ProgramData%\FSLogix\Logs`, TCP connect | 60 s |
 | AVD agent / boot loader / SxS stack / Geneva: versions, registration state (tokens never read) | Registry `HKLM\SOFTWARE\Microsoft\RDInfraAgent`, `RDAgentBootLoader`, `RDMonitoringAgent`, uninstall keys | 10 min |
-| Azure VM: size, region, vmId, image, zone; **scheduled maintenance events (freeze/reboot/redeploy)** | Instance Metadata Service `169.254.169.254` (link-local, no internet, no credentials) | 10 min / 60 s |
+| **Hosting platform**: Azure VM vs **Azure Local** VM vs other hypervisor / physical, with evidence; Hyper-V physical host (live-migration detection) | SMBIOS (`GetSystemFirmwareTable`, Azure asset tag), Hyper-V KVP registry, `WindowsAzureGuestAgent` / `mocguestagent` / `himds` services, Arc `agentconfig.json`, TCP connect to IMDS / WireServer / HIMDS | 2 min |
+| Azure VM: size, region, vmId, image, zone; **scheduled maintenance events (freeze/reboot/redeploy)** — skipped as *not applicable* when the platform is not Azure | Instance Metadata Service `169.254.169.254` (link-local, no internet, no credentials) | 10 min / 60 s |
+| Azure Local: Arc machine metadata (resource id, location, tags) | Arc Hybrid Instance Metadata Service `localhost:40342` (Connected Machine agent, no token needed) | 60 min |
+| AVD control-plane reachability: DNS + TCP connect to the broker / diagnostics URIs the AVD agent stores in its registry, and Entra ID sign-in | `Dns`, `TcpClient` with 5 s timeouts | 60 s |
 | Event logs: TerminalServices LSM/RCM, User Profile Service, Winlogon, GroupPolicy, Shell-Core, AppReadiness, FSLogix, Resource-Exhaustion-Detector, disk/storvsc/NTFS, Application Error/Hang, Kernel-Power | `EventLogReader` with incremental bookmarks | 30 s |
 | Configuration limits relevant to leaks | Desktop heap `SharedSection`, `GDIProcessHandleQuota`, `USERProcessHandleQuota`, ephemeral port range, page file | snapshot |
 | Self-health: own memory, handles, collector timings/errors/timeouts, sink health | in-process | 60 s |
+
+### 4.1 Azure vs Azure Local
+
+AVD host pools can live on Azure or on **Azure Local** (on-premises Hyper-V clusters managed
+through Azure Arc). On Azure Local the Azure-only link-local services (IMDS, Scheduled Events,
+WireServer) do not exist and the hypervisor is local, so "IMDS unreachable" is not a fault, VM
+pauses come from live migration / cluster-aware updating instead of Scheduled Events, and AVD
+control-plane and Azure Files traffic crosses the on-premises network. The `platform` collector
+runs first, classifies the host from local evidence only (asset tag, KVP, guest / Arc agents,
+link-local reachability, multi-session edition) and every other component reads that result:
+the Azure collector skips IMDS and uses Arc HIMDS instead, the UI and snapshots show the platform
+and the physical node, alerts cover the Arc / guest agents and host changes, and AVD connectivity
+probes report the on-premises path. `Platform=` in the ini overrides detection.
 
 ## 5. Analysis
 

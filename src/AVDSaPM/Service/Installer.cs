@@ -21,6 +21,7 @@ namespace AVDSaPM.Service
             StopIfRunning(say);
             if (!string.Equals(Path.GetFullPath(src), Path.GetFullPath(dst), StringComparison.OrdinalIgnoreCase))
             {
+                StopInstalledAgents(dst, say);   // upgrade: session agents lock the installed exe; the service relaunches them
                 File.Copy(src, dst, true);
                 var ini = Path.Combine(Config.ExeDir, Config.FileName);
                 var dstIni = Path.Combine(InstallDir, Config.FileName);
@@ -66,6 +67,23 @@ namespace AVDSaPM.Service
             }
             say("Service removed. Data in " + Config.ProgramDataDir + " and " + InstallDir + " was left in place.");
             return 0;
+        }
+
+        private static void StopInstalledAgents(string installedExe, Action<string> say)
+        {
+            int n = 0;
+            foreach (var p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(installedExe)))
+            {
+                try
+                {
+                    if (p.Id == Process.GetCurrentProcess().Id) continue;
+                    if (!string.Equals(p.MainModule?.FileName, installedExe, StringComparison.OrdinalIgnoreCase)) continue;
+                    p.Kill(); p.WaitForExit(10000); n++;
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+            if (n > 0) say($"Stopped {n} running agent(s) of the previous version; the service restarts them.");
         }
 
         private static void StopIfRunning(Action<string> say)

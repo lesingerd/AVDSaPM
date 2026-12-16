@@ -43,6 +43,9 @@ namespace AVDSaPM
   AVDSaPM.exe --uninstall           Remove the service (admin)
   AVDSaPM.exe --console             Run the collector in a console window (debug / no install)
   AVDSaPM.exe --snapshot [folder]   Write one full diagnostic snapshot and exit
+  AVDSaPM.exe --platform            Print the detected hosting platform (Azure / Azure Local / ...) and exit
+  AVDSaPM.exe --write-config <file> Write a commented configuration template and exit
+  AVDSaPM.exe --version             Print the version and exit
   Options: --minimized  --headless  --redact  --verbose";
 
         [STAThread]
@@ -52,6 +55,25 @@ namespace AVDSaPM
             if (Has("--redact")) Redactor.Enabled = true;
             if (Has("--verbose")) Log.Verbose = true;
             if (Has("--help") || Has("/?") || Has("-h")) { Console(); Say(Usage); return 0; }
+            if (Has("--version")) { Console(); Say(typeof(Program).Assembly.GetName().Version.ToString(3)); return 0; }
+            if (Has("--write-config"))
+            {
+                Console();
+                var path = Value("--write-config");
+                if (string.IsNullOrEmpty(path)) { Say("--write-config needs a file path"); return 2; }
+                try { File.WriteAllLines(path, Config.NewFileHeader()); Say("Configuration template written to " + path); return 0; }
+                catch (Exception ex) { Say("Cannot write " + path + ": " + ex.Message); return 1; }
+            }
+            if (Has("--platform"))
+            {
+                Console();
+                var p = PlatformCollector.Detect(Config.Load().Get("Platform"));
+                Say($"Platform: {p.Label} ({p.Confidence})");
+                foreach (var x in p.Evidence) Say("  evidence: " + x);
+                foreach (var kv in p.Arc) Say($"  arc {kv.Key}: {kv.Value}");
+                foreach (var x in p.Notes) Say("  note: " + x);
+                return 0;
+            }
 
             var cfg = Config.Load();
             if (Value("--share") is string share && !Has("--install"))

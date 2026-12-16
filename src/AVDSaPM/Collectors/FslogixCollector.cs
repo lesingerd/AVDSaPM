@@ -14,7 +14,7 @@ namespace AVDSaPM.Collectors
     public sealed class FslSession { public string Sid, User, Kind; public List<RegItem> Values = new List<RegItem>(); }
     public sealed class Check { public string Name, Status, Detail; } // Status: OK | WARN | FAIL | INFO
 
-    public sealed class StorageTarget { public string Source, Raw, Host, Path; public int Port; }
+    public sealed class StorageTarget { public string Source, Raw, Host, Path; public int Port; public string Kind = "storage"; /* storage | avd */ public bool IsAvd => Kind == "avd"; }
 
     public sealed class FslogixSnapshot
     {

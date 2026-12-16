@@ -86,7 +86,9 @@ namespace AVDSaPM.UI
             var sinks = _e.Store.Sinks.ToList();
             var local = sinks.FirstOrDefault(s => !s.IsShare); var share = sinks.FirstOrDefault(s => s.IsShare);
             string role = _e.Role == Role.Agent ? "Agent (session " + _e.SessionId + ")" + (_e.ServicePresent ? " + service" : " - service not detected") : _e.Role.ToString();
-            _status.Text = Redactor.Apply($"{Environment.MachineName}  |  {role}  |  Data: {local?.Root ?? "MEMORY ONLY"} [{local?.State}]  |  Share: " +
+            var plat = _e.State.Platform;
+            string where = plat == null ? "" : "  |  " + plat.LabelWithConfidence + (plat.PhysicalHost.Length > 0 && plat.Kind != PlatformKind.AzureVm ? " on " + plat.PhysicalHost : "");
+            _status.Text = Redactor.Apply($"{Environment.MachineName}{where}  |  {role}  |  Data: {local?.Root ?? "MEMORY ONLY"} [{local?.State}]  |  Share: " +
                 (share == null ? "not configured" : $"{share.Root} [{share.State}]") + $"  |  v{_e.Version}  up {(DateTime.UtcNow - _e.StartedUtc).TotalHours:0.0}h");
         }
 
@@ -151,12 +153,13 @@ namespace AVDSaPM.UI
                 Set("rtt", Ms(c.RdpRttMs), double.IsNaN(c.RdpRttMs) ? "no RemoteFX network data (not an RDP session?)" : "max of TCP/UDP RTT across sessions", Lvl(c.RdpRttMs, cfg.GetInt("RdpRttWarnMs"), cfg.GetInt("RdpRttWarnMs") * 2.5), !double.IsNaN(c.RdpRttMs));
                 Set("input", Ms(c.InputDelayMaxMs), double.IsNaN(c.InputDelayMaxMs) ? "counter not available" : "worst session, last interval", Lvl(c.InputDelayMaxMs, cfg.GetInt("InputDelayWarnMs"), cfg.GetInt("InputDelayWarnMs") * 4), !double.IsNaN(c.InputDelayMaxMs));
             }
-            var pr = st.StorageProbes;
-            if (pr != null && pr.Results.Count > 0)
+            var prAll = st.StorageProbes?.Results ?? new List<ProbeResult>();
+            var pr = prAll.Where(r => !r.Target.IsAvd).ToList();
+            if (pr.Count > 0)
             {
-                var bad = pr.Results.Count(r => !r.Ok);
-                var worst = pr.Results.Where(r => r.Ok).Select(r => r.ConnectMs).DefaultIfEmpty(double.NaN).Max();
-                Set("probe", bad > 0 ? $"{bad} failing" : Ms(worst), $"{pr.Results.Count} target(s): " + string.Join(", ", pr.Results.Select(r => r.Target.Host).Distinct().Take(2)), bad > 0 ? AlertSeverity.Critical : AlertSeverity.Info);
+                var bad = pr.Count(r => !r.Ok);
+                var worst = pr.Where(r => r.Ok).Select(r => r.ConnectMs).DefaultIfEmpty(double.NaN).Max();
+                Set("probe", bad > 0 ? $"{bad} failing" : Ms(worst), $"{pr.Count} target(s): " + string.Join(", ", pr.Select(r => r.Target.Host).Distinct().Take(2)), bad > 0 ? AlertSeverity.Critical : AlertSeverity.Info);
             }
             else Set("probe", "-", "no FSLogix / share targets configured", AlertSeverity.Info, false);
             var tcp = st.Tcp;
@@ -312,7 +315,7 @@ namespace AVDSaPM.UI
                 _fSessions.SetRows(f.Sessions.SelectMany(s => s.Values.Select(v => (s.Kind + s.Sid + v.Path + v.Name, new object[] { s.Kind, s.User, s.Sid, (v.Path.Length > 0 && v.Path.EndsWith(s.Sid) ? "" : v.Path.Substring(v.Path.LastIndexOf('\\') + 1) + "\\") + v.Name, v.Value }))));
                 _fConfig.SetRows(f.Config.Select(c => (c.Path + "|" + c.Name, new object[] { c.Path, c.Name, c.Value })));
                 var pr = _e.State.StorageProbes;
-                if (pr != null) _fProbes.SetRows(pr.Results.Select(r => (r.Target.Source + r.Target.Raw, new object[] { r.Target.Source, r.Target.Host, r.Target.Port, r.Ok ? "yes" : "no", Ui.N(r.ConnectMs), r.Summary })));
+                if (pr != null) _fProbes.SetRows(pr.Results.Where(r => !r.Target.IsAvd).Select(r => (r.Target.Source + r.Target.Raw, new object[] { r.Target.Source, r.Target.Host, r.Target.Port, r.Ok ? "yes" : "no", Ui.N(r.ConnectMs), r.Summary })));
                 SetText(_fProblems, string.Join(Environment.NewLine, Enumerable.Reverse(f.RecentProblems)));
                 SetText(_fTail, string.Join(Environment.NewLine, f.Tail.Skip(Math.Max(0, f.Tail.Count - 300))));
             });
@@ -435,21 +438,38 @@ namespace AVDSaPM.UI
         {
             _avd = new Grid(("Section", typeof(string)), ("Name", typeof(string)), ("Value", typeof(string)));
             _avd.Widths(170, 330, -400);
-            AddTab("AVD & Azure", _avd, () =>
+            AddTab("AVD & Platform", _avd, () =>
             {
                 var rows = new List<(string, object[])>();
                 void add(string sec, string n, string v) => rows.Add((sec + "|" + n + "|" + rows.Count, new object[] { sec, n, v }));
-                var s = _e.State.System; var a = _e.State.Avd; var z = _e.State.Azure;
+                var s = _e.State.System; var a = _e.State.Avd; var z = _e.State.Azure; var pl = _e.State.Platform;
                 add("Host", "Computer", Environment.MachineName);
                 if (a != null) { add("Host", "OS", a.OsCaption + " (" + a.EditionId + ")"); add("Host", "Build", a.OsBuild); }
                 if (s != null) { add("Host", "Uptime", $"{s.UptimeHours:0.0} h"); add("Host", "Memory", $"{s.TotalPhysMB / 1024:0.0} GB, {s.Cpus} logical CPUs"); }
+                if (pl != null)
+                {
+                    add("Platform", "Detected", pl.Label + "  ·  " + pl.Confidence);
+                    if (pl.Hypervisor.Length > 0) add("Platform", "Hypervisor", pl.Hypervisor);
+                    add("Platform", "Firmware", $"{pl.Manufacturer} / {pl.Product}  ·  BIOS {pl.BiosVersion}");
+                    if (pl.PhysicalHost.Length > 0) add("Platform", "Physical host", pl.PhysicalHost + (pl.PhysicalHostFqdn.Length > 0 && pl.PhysicalHostFqdn != pl.PhysicalHost ? "  (" + pl.PhysicalHostFqdn + ")" : ""));
+                    if (pl.HyperVVmName.Length > 0) add("Platform", "Hyper-V VM name", pl.HyperVVmName);
+                    foreach (var kv in pl.Arc) add("Platform", "Arc agent " + kv.Key, kv.Value);
+                    foreach (var x in pl.Evidence) add("Platform evidence", "", x);
+                    foreach (var x in pl.Notes) add("Platform notes", "", x);
+                }
+                foreach (var r in (_e.State.StorageProbes?.Results ?? new List<ProbeResult>()).Where(r => r.Target.IsAvd))
+                    add("AVD connectivity", r.Target.Source + "  " + r.Target.Host + ":" + r.Target.Port, r.Summary);
                 if (z != null)
                 {
-                    if (!z.IsAzure) add("Azure", "IMDS", z.Error);
-                    foreach (var kv in z.Instance) add("Azure", kv.Key, kv.Value);
-                    add("Azure scheduled events", "Checked", z.EventsCheckedAt?.ToString("HH:mm:ss") ?? "-");
-                    if (z.Events.Count == 0) add("Azure scheduled events", "Pending", "none");
-                    foreach (var ev in z.Events) add("Azure scheduled events", ev.Type + " " + ev.Status, $"not before {ev.NotBefore}, {ev.DurationSec}s, {ev.Description}");
+                    string sec = z.Source.StartsWith("Azure Arc") ? "Azure Arc (HIMDS)" : "Azure (IMDS)";
+                    if (!z.IsAzure) add(sec, "Status", z.Error);
+                    foreach (var kv in z.Instance) add(sec, kv.Key, kv.Value);
+                    if (!z.NotApplicable)
+                    {
+                        add("Azure scheduled events", "Checked", z.EventsCheckedAt?.ToString("HH:mm:ss") ?? "-");
+                        if (z.Events.Count == 0) add("Azure scheduled events", "Pending", "none");
+                        foreach (var ev in z.Events) add("Azure scheduled events", ev.Type + " " + ev.Status, $"not before {ev.NotBefore}, {ev.DurationSec}s, {ev.Description}");
+                    }
                 }
                 if (a != null)
                 {

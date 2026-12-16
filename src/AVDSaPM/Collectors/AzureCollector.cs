@@ -13,7 +13,9 @@ namespace AVDSaPM.Collectors
     {
         public DateTime Time;
         public bool IsAzure;
-        public string Error = "";
+        /// <summary>Platform is known not to be an Azure VM (e.g. Azure Local): IMDS / Scheduled Events cannot exist, so their absence is not an error.</summary>
+        public bool NotApplicable;
+        public string Source = "", Error = "";
         public List<KeyValuePair<string, string>> Instance = new List<KeyValuePair<string, string>>();
         public List<ScheduledEvent> Events = new List<ScheduledEvent>();
         public DateTime? EventsCheckedAt;
@@ -50,16 +52,26 @@ namespace AVDSaPM.Collectors
         public override void Collect(Engine e)
         {
             var now = DateTime.UtcNow;
-            bool needInstance = (now - _lastInstance).TotalMinutes >= (_snap.IsAzure ? 60 : 10);
+            var plat = e.State.Platform;
+            if (plat == null && e.Role != Role.Snapshot) return;   // platform detection runs first; decide on the next pass
+            bool skipImds = plat != null && plat.NotAzure && !plat.ImdsReachable;
+            bool needInstance = (now - _lastInstance).TotalMinutes >= (_snap.IsAzure || skipImds ? 60 : 10);
             if (needInstance)
             {
                 _lastInstance = now;
                 var s = new AzureSnapshot { Time = DateTime.Now };
-                try
+                if (skipImds)
+                {
+                    s.NotApplicable = true;
+                    s.Error = $"Not applicable on this platform ({plat.LabelWithConfidence}): Azure IMDS and Scheduled Events exist only on Azure VMs.";
+                    if (plat.HimdsReachable) ReadArc(e, s);
+                    _snap = s;
+                }
+                else try
                 {
                     var json = Get("http://169.254.169.254/metadata/instance?api-version=2021-02-01", 3000);
                     var o = Json.Parse(json);
-                    s.IsAzure = o != null;
+                    s.IsAzure = o != null; s.Source = "Azure IMDS (169.254.169.254)";
                     void add(string label, params string[] path) { var v = Json.PathStr(o, path); if (!string.IsNullOrEmpty(v)) s.Instance.Add(new KeyValuePair<string, string>(label, v)); }
                     add("VM name", "compute", "name"); add("VM size", "compute", "vmSize"); add("Location", "compute", "location"); add("Zone", "compute", "zone");
                     add("Resource group", "compute", "resourceGroupName"); add("Subscription", "compute", "subscriptionId"); add("VM id", "compute", "vmId");
@@ -82,9 +94,13 @@ namespace AVDSaPM.Collectors
                     if (e.OwnsSystemData || e.Role != Role.Agent)
                         e.Store.Write("azure", new Rec { { "kind", "instance" }, { "values", s.Instance.Select(k => new Rec { { "name", k.Key }, { "value", k.Value } }).ToList() } });
                 }
-                catch (Exception ex) { s.IsAzure = false; s.Error = "IMDS not reachable (not an Azure VM?): " + ex.Message; }
-                s.Events = _snap.Events;
-                _snap = s;
+                catch (Exception ex)
+                {
+                    s.IsAzure = false;
+                    s.Error = "Azure IMDS not reachable" + (plat?.IsAzure == true ? " although this is an Azure VM (guest firewall / route / proxy?)" : " (not an Azure VM?)") + ": " + ex.Message;
+                    if (plat?.HimdsReachable == true) ReadArc(e, s);
+                }
+                if (!skipImds) { s.Events = _snap.Events; _snap = s; }
             }
 
             if (_snap.IsAzure)
@@ -121,6 +137,31 @@ namespace AVDSaPM.Collectors
             }
             _snap.Time = DateTime.Now;
             e.State.Azure = _snap;
+        }
+
+        /// <summary>
+        /// Azure Arc Hybrid Instance Metadata Service (Connected Machine agent, localhost:40342): the
+        /// Arc equivalent of IMDS on Azure Local / Arc-enabled machines. Instance metadata needs no token.
+        /// </summary>
+        private static void ReadArc(Engine e, AzureSnapshot s)
+        {
+            try
+            {
+                var o = Json.Parse(Get(PlatformCollector.HimdsUrl + "/metadata/instance?api-version=2020-06-01", 3000));
+                s.Source = "Azure Arc HIMDS (localhost:40342)";
+                void add(string label, params string[] path) { var v = Json.PathStr(o, path); if (!string.IsNullOrEmpty(v)) s.Instance.Add(new KeyValuePair<string, string>(label, v)); }
+                add("Arc machine name", "compute", "name"); add("Arc resource id", "compute", "resourceId"); add("Location", "compute", "location");
+                add("Resource group", "compute", "resourceGroupName"); add("Subscription", "compute", "subscriptionId"); add("VM id", "compute", "vmId");
+                add("Azure environment", "compute", "azEnvironment"); add("OS type", "compute", "osType"); add("OS SKU", "compute", "sku"); add("OS version", "compute", "version");
+                if (Json.Path(o, "compute", "tagsList") is object[] tags)
+                    foreach (var t in tags.OfType<IDictionary<string, object>>())
+                        s.Instance.Add(new KeyValuePair<string, string>("Tag " + Convert.ToString(t["name"]), Convert.ToString(t["value"])));
+                foreach (var kv in s.Instance.Where(k => k.Key == "Arc machine name" || k.Key == "Resource group" || k.Key.StartsWith("Tag ")))
+                    Redactor.AddToken(kv.Value, "azure");
+                if (e.OwnsSystemData || e.Role != Role.Agent)
+                    e.Store.Write("azure", new Rec { { "kind", "arc-instance" }, { "values", s.Instance.Select(k => new Rec { { "name", k.Key }, { "value", k.Value } }).ToList() } });
+            }
+            catch (Exception ex) { s.Instance.Add(new KeyValuePair<string, string>("Arc HIMDS", "not readable: " + ex.Message)); }
         }
     }
 }

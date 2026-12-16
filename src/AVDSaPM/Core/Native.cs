@@ -8,6 +8,10 @@ namespace AVDSaPM.Core
     internal static class Native
     {
         // ---------------- kernel32 / psapi ----------------
+        /// <summary>Raw SMBIOS ('RSMB') tables: hypervisor / cloud fingerprinting without WMI.</summary>
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern uint GetSystemFirmwareTable(uint provider, uint tableId, byte[] buffer, uint size);
+
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
 

@@ -33,9 +33,10 @@ Every record starts with the same envelope:
 | `services` | owner | on change | relevant services/drivers: name, state, start type, pid, exit code |
 | `fslogix` | owner | on change / 60 min | `kind` config (effective registry, checks) or sessions (per-SID registry state) |
 | `fslogix-log` | owner | as written | FSLogix log lines containing ERROR or WARN |
-| `storage-probe` | owner | 60 s | per target: DNS ms, TCP connect ms, path check ms / result |
+| `storage-probe` | owner | 60 s | per target: `kind` storage (FSLogix / data share) or avd (AVD control plane, Entra ID), DNS ms, TCP connect ms, path check ms / result |
 | `avd` | owner | 10 min | OS build, AVD agent / boot loader / monitoring registry, RDS config, limits, software |
-| `azure` | owner | 60 min / on change | `kind` instance (IMDS) or scheduledEvents |
+| `platform` | owner | on change | `kind` detected: platform (AzureVm / AzureLocal / HyperVOnPrem / OtherVirtual / Physical), confidence, hypervisor, firmware, physicalHost, IMDS / WireServer / HIMDS reachability, guest / Arc agent states, Arc config, evidence, notes; `kind` host-change: from / to (live migration) |
+| `azure` | owner | 60 min / on change | `kind` instance (Azure IMDS), arc-instance (Arc HIMDS on Azure Local) or scheduledEvents |
 | `events` | owner | 30 s | time, channel, provider, id, level, record, msg |
 | `pooltags` | service/console | 60 s | top paged, top nonpaged, top growth (Δ over ~60 min) |
 | `trends` | owner | 60 s | leak suspects and system trends with hoursToLimit |

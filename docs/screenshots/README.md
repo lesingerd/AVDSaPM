@@ -2,7 +2,7 @@
 
 Generated with `AVDSaPM.exe --screenshots <folder> --wait 60`, which renders every tab off-screen
 with redaction on. They were taken on a development workstation (not an AVD session host), so
-the FSLogix, RemoteFX, AVD agent and IMDS views show their "not present" states, and the
+the platform shows as a physical machine and the FSLogix, RemoteFX, AVD agent and IMDS views show their "not present" / "not applicable" states, and the
 Leaks & Trends tab is empty because it needs at least 15 minutes of history.
 
 | Tab | |
@@ -15,7 +15,7 @@ Leaks & Trends tab is empty because it needs at least 15 minutes of history.
 | FSLogix | ![](06-fslogix.png) |
 | Logons | ![](07-logons.png) |
 | Events | ![](08-events.png) |
-| AVD & Azure | ![](09-avd-azure.png) |
+| AVD & Platform | ![](09-avd-platform.png) |
 | Counters | ![](10-counters.png) |
 | Monitor health | ![](11-monitor-health.png) |
 
